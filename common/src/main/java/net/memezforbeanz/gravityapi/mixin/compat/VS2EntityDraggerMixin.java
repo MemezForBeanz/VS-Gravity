@@ -56,7 +56,7 @@ public abstract class VS2EntityDraggerMixin {
         gravityapi$pushInGravityFrame(entity, x, y, z, original);
     }
 
-    /** Leaving the ship: hand the ship's motion over as velocity, in the gravity frame. */
+    /** Leaving the ship: hand the ship's motion over as velocity. */
     @WrapOperation(
             method = "dragEntitiesWithShips",
             at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;push(DDD)V", ordinal = 1, remap = true)
@@ -67,13 +67,9 @@ public abstract class VS2EntityDraggerMixin {
 
     @Unique
     private static void gravityapi$pushInGravityFrame(Entity entity, double x, double y, double z, Operation<Void> original) {
-        GravityDirection gravity = GravityChangerAPI.getGravityDirectionVec(entity);
-        if (gravity.equals(GravityDirection.DOWN)) {
-            original.call(entity, x, y, z);
-            return;
-        }
-        Vec3 local = gravity.vecWorldToPlayer(new Vec3(x, y, z));
-        original.call(entity, local.x, local.y, local.z);
+        // VS2's impulse is world space, like the velocity it lands on (local only mid-tick)
+        Vec3 push = net.memezforbeanz.gravityapi.util.VelocityFrames.inFieldFrame(entity, new Vec3(x, y, z));
+        original.call(entity, push.x, push.y, push.z);
     }
 
     @Inject(method = "dragEntitiesWithShips", at = @At("HEAD"))

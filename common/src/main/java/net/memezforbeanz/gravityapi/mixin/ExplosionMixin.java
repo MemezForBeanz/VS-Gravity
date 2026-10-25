@@ -77,12 +77,8 @@ public abstract class ExplosionMixin {
         )
     )
     private Vec3 wrapOperation_collectBlocksAndDamageEntities_getVelocity_0(Entity entity, Operation<Vec3> original) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(entity);
-        if (gravityDirection == Direction.DOWN) {
-            return original.call(entity);
-        }
-        
-        return RotationUtil.vecPlayerToWorld(original.call(entity), gravityDirection);
+        // The knockback is world space; the victim's velocity is too unless it is mid-tick
+        return net.memezforbeanz.gravityapi.util.VelocityFrames.fromFieldFrame(entity, original.call(entity));
     }
     
     @WrapOperation(
@@ -94,12 +90,6 @@ public abstract class ExplosionMixin {
         )
     )
     private void wrapOperation_collectBlocksAndDamageEntities_setVelocity_0(Entity entity, Vec3 vec3d, Operation<Void> original) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(entity);
-        if (gravityDirection == Direction.DOWN) {
-            original.call(entity, vec3d);
-            return;
-        }
-        
-        original.call(entity, RotationUtil.vecWorldToPlayer(vec3d, gravityDirection));
+        original.call(entity, net.memezforbeanz.gravityapi.util.VelocityFrames.inFieldFrame(entity, vec3d));
     }
 }

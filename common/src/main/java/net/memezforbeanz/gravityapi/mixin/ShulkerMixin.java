@@ -26,12 +26,7 @@ public abstract class ShulkerMixin {
         )
     )
     private void wrapOperation_pushEntities_move_0(Entity entity, MoverType movementType, Vec3 vec3d, Operation<Void> original) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(entity);
-        if (gravityDirection == Direction.DOWN) {
-            original.call(entity, movementType, vec3d);
-            return;
-        }
-        
-        original.call(entity, movementType, RotationUtil.vecWorldToPlayer(vec3d, gravityDirection));
+        // Entity#move takes world movement outside the entity's own tick
+        original.call(entity, movementType, net.memezforbeanz.gravityapi.util.VelocityFrames.inFieldFrame(entity, vec3d));
     }
 }

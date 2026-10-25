@@ -89,14 +89,8 @@ public abstract class ClientPacketListenerMixin {
     private Vec3 wrapOperation_onExplosion_add_0(
         Vec3 vec3d, double x, double y, double z, Operation<Vec3> original
     ) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(
-            Minecraft.getInstance().player
-        );
-        if (gravityDirection == Direction.DOWN) {
-            return original.call(vec3d, x, y, z);
-        }
-        
-        Vec3 player = RotationUtil.vecWorldToPlayer(x, y, z, gravityDirection);
+        // World-space knockback onto world-space velocity (local only mid-tick)
+        Vec3 player = net.memezforbeanz.gravityapi.util.VelocityFrames.inFieldFrame(Minecraft.getInstance().player, new Vec3(x, y, z));
         return original.call(vec3d, player.x, player.y, player.z);
     }
 }

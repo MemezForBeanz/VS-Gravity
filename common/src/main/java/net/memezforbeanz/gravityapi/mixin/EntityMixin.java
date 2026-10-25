@@ -25,6 +25,7 @@ import net.memezforbeanz.gravityapi.compat.vs2.VS2Helper;
 import net.memezforbeanz.gravityapi.compat.vs2.VS2Integration;
 import net.memezforbeanz.gravityapi.config.GravityConfig;
 import net.memezforbeanz.gravityapi.util.RotationUtil;
+import net.memezforbeanz.gravityapi.util.VelocityFrames;
 import net.memezforbeanz.gravityapi.util.ShipIntersectionCache;
 
 import net.minecraft.core.BlockPos;
@@ -385,6 +386,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         argsOnly = true
     )
     private Vec3 modify_move_Vec3d_0_0(Vec3 vec3d) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (VelocityFrames.worldPhysics((Entity) (Object) this)) return vec3d;
         // Arbitrary (VS ship) gravity: move along the ship's down
         if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
             GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
@@ -405,10 +408,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
             return vec3d;
         }
 
-        if(!((Entity) (Object) this instanceof Player)) {
-            return RotationUtil.vecEntityToWorld(vec3d, gravityDirection);
-        }
-
+        // The player frame for every entity: velocity is stored in it and the post-collision conversions
+        // use it (the old non-player vecEntityToWorld mirrored X under UP gravity)
         return RotationUtil.vecPlayerToWorld(vec3d, gravityDirection);
     }
 
@@ -424,6 +425,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         argsOnly = true
     )
     private Vec3 modify_move_Vec3d_0_1(Vec3 vec3d) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (VelocityFrames.worldPhysics((Entity) (Object) this)) return vec3d;
         // Arbitrary gravity: back to local coords
         if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
             GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
@@ -449,6 +452,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         ordinal = 1
     )
     private Vec3 modify_move_Vec3d_1(Vec3 vec3d) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (VelocityFrames.worldPhysics((Entity) (Object) this)) return vec3d;
         // Arbitrary gravity: collide result to local coords
         if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
             GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
@@ -786,6 +791,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         ordinal = 0
     )
     private Vec3 modify_adjustMovementForCollisions_Vec3d_0(Vec3 vec3d) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (VelocityFrames.worldPhysics((Entity) (Object) this)) return vec3d;
         // Arbitrary gravity: no transformation (ship collision handles it)
         if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
             return vec3d;
@@ -807,6 +814,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         cancellable = true
     )
     private void inject_adjustMovementForCollisions(CallbackInfoReturnable<Vec3> cir) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (VelocityFrames.worldPhysics((Entity) (Object) this)) return;
         // Arbitrary gravity: no transformation (ship collision handles it)
         if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
             return;
@@ -828,6 +837,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
             )
     )
     private AABB redirect_adjustMovementForCollisions_stretch_1(AABB instance, double x, double y, double z, Operation<AABB> original) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (VelocityFrames.worldPhysics((Entity) (Object) this)) return original.call(instance, x, y, z);
         // Arbitrary gravity: skipped
         if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
             return original.call(instance, x, y, z);
@@ -852,6 +863,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
             )
         )
     private Vec3 redirect_adjustMovementForCollisions_offset_0(Vec3 rotate) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (VelocityFrames.worldPhysics((Entity) (Object) this)) return rotate;
         // Arbitrary gravity: skipped
         if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
             return rotate;
@@ -872,6 +885,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         argsOnly = true
     )
     private static Vec3 modify_adjustMovementForCollisions_Vec3d_0(Vec3 vec3d, Entity entity) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (entity != null && VelocityFrames.worldPhysics(entity)) return vec3d;
         if (entity == null) {
             return vec3d;
         }
@@ -896,6 +911,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         cancellable = true
     )
     private static void inject_adjustMovementForCollisions(Entity entity, Vec3 movement, AABB entityBoundingBox, Level world, List<VoxelShape> collisions, CallbackInfoReturnable<Vec3> cir) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (entity != null && VelocityFrames.worldPhysics(entity)) return;
         if (entity == null) return;
         
         // Arbitrary gravity: skipped
@@ -918,6 +935,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         )
     )
     private static Vec3 redirect_adjustMovementForCollisions_adjustMovementForCollisions_0(Vec3 movement, AABB entityBoundingBox, List<VoxelShape> collisions, Entity entity) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (entity != null && VelocityFrames.worldPhysics(entity)) return collideWithShapes(movement, entityBoundingBox, collisions);
         if (entity == null) {
             return collideWithShapes(movement, entityBoundingBox, collisions);
         }
@@ -1085,7 +1104,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         BlockState blockState = this.level.getBlockState(blockPos);
         if (blockState.getRenderShape() != RenderShape.INVISIBLE) {
             Vec3 particlePos = this.position().add(RotationUtil.vecPlayerToWorld(new Vec3((this.random.nextDouble() - 0.5D) * (double) this.dimensions.width, 0.1D, (this.random.nextDouble() - 0.5D) * (double) this.dimensions.width), gravityDirection));
-            Vec3 playerVelocity = this.getDeltaMovement();
+            Entity self = (Entity) (Object) this;
+            Vec3 playerVelocity = VelocityFrames.isLocal(self) ? this.getDeltaMovement() : VelocityFrames.toLocal(self, this.getDeltaMovement());
             Vec3 particleVelocity = RotationUtil.vecPlayerToWorld(new Vec3(playerVelocity.x * -4.0D, 1.5D, playerVelocity.z * -4.0D), gravityDirection);
             this.level.addParticle(new BlockParticleOption(ParticleTypes.BLOCK, blockState), particlePos.x, particlePos.y, particlePos.z, particleVelocity.x, particleVelocity.y, particleVelocity.z);
         }
@@ -1127,7 +1147,9 @@ public abstract class EntityMixin implements ShipIntersectionCache {
                         dx *= 0.05000000074505806D;
                         dz *= 0.05000000074505806D;
                         if (!this.isVehicle()) {
-                            this.push(-dx, 0.0D, -dz);
+                            // Computed in this entity's gravity plane; push takes the field's frame
+                            Vec3 push = VelocityFrames.localInFieldFrame((Entity) (Object) this, new Vec3(-dx, 0.0D, -dz));
+                            this.push(push.x, push.y, push.z);
                         }
                     }
                 }
@@ -1151,7 +1173,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
                         dx *= 0.05000000074505806D;
                         dz *= 0.05000000074505806D;
                         if (!entity.isVehicle()) {
-                            entity.push(dx, 0.0D, dz);
+                            Vec3 push = VelocityFrames.localInFieldFrame(entity, new Vec3(dx, 0.0D, dz));
+                            entity.push(push.x, push.y, push.z);
                         }
                     }
                 }

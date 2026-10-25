@@ -26,12 +26,8 @@ public abstract class WitchMixin {
         ordinal = 0
     )
     private Vec3 modify_attack_Vec3d_0(Vec3 value, LivingEntity target, float pullProgress) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(target);
-        if (gravityDirection == Direction.DOWN) {
-            return value;
-        }
-        
-        return RotationUtil.vecPlayerToWorld(value, gravityDirection);
+        // Leading the shot needs the target's world velocity
+        return net.memezforbeanz.gravityapi.util.VelocityFrames.fromFieldFrame(target, value);
     }
     
     @Redirect(

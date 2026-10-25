@@ -17,6 +17,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 
 @Mixin(ServerGamePacketListenerImpl.class)
@@ -53,12 +54,8 @@ public abstract class ServerGamePacketListenerImplMixin {
         )
     )
     private Vec3 modify_onPlayerMove_move_1(Vec3 vec3d) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(this.player);
-        if (gravityDirection == Direction.DOWN) {
-            return vec3d;
-        }
-
-        return RotationUtil.vecWorldToPlayer(vec3d, gravityDirection);
+        // Packet displacement is world space, as Entity#move takes it outside the player's tick
+        return net.memezforbeanz.gravityapi.util.VelocityFrames.inFieldFrame(this.player, vec3d);
     }
 
     /**
@@ -88,21 +85,17 @@ public abstract class ServerGamePacketListenerImplMixin {
         return original;
     }
 
-    @ModifyArg(
+    @com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation(
         method = "handleMoveVehicle",
         at = @At(
             value = "INVOKE",
             target = "Lnet/minecraft/world/entity/Entity;move(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V"
-        ),
-        index = 1
+        )
     )
-    private Vec3 modify_onVehicleMove_move_0(Vec3 vec3d) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(this.player);
-        if (gravityDirection == Direction.DOWN) {
-            return vec3d;
-        }
-        
-        return RotationUtil.vecWorldToPlayer(vec3d, gravityDirection);
+    private void modify_onVehicleMove_move_0(Entity vehicle, net.minecraft.world.entity.MoverType type, Vec3 vec3d,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        // The vehicle's own frame (this used the rider's gravity)
+        original.call(vehicle, type, net.memezforbeanz.gravityapi.util.VelocityFrames.inFieldFrame(vehicle, vec3d));
     }
 
     @WrapOperation(

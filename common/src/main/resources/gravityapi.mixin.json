@@ -80,7 +80,13 @@
     "rotation.RotationBlockCullingMixin",
     "rotation.RotationLevelMixin",
     "rotation.VS2RotationRelocationMixin",
-    "rotation.RotationLightMixin"
+    "rotation.RotationLightMixin",
+    "scope.VelocityScopeEntityMixin",
+    "scope.ServerLevelTickScopeMixin",
+    "scope.VelocityScopeLivingMixin",
+    "scope.VelocityScopeServerPlayerMixin",
+    "scope.VelocityScopePacketMixin",
+    "IronGolemMixin"
   ],
   "client": [
     "client.CameraMixin",
@@ -94,7 +100,9 @@
     "client.PlayerRendererMixin",
     "client.RemotePlayerEntityMixin",
     "client.rotation.RotationRenderRegionMixin",
-    "client.rotation.RotationBlockEntityRenderMixin"
+    "client.rotation.RotationBlockEntityRenderMixin",
+    "client.scope.ClientLevelTickScopeMixin",
+    "client.scope.VelocityScopeKeybindsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

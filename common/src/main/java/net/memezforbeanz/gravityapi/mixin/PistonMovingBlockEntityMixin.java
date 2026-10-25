@@ -24,11 +24,7 @@ public abstract class PistonMovingBlockEntityMixin {
         )
     )
     private static Vec3 redirect_moveEntity_Vec3d_0(double x, double y, double z, Direction direction, Entity entity, double d, Direction direction2) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(entity);
-        if (gravityDirection == Direction.DOWN) {
-            return new Vec3(x, y, z);
-        }
-        
-        return RotationUtil.vecWorldToPlayer(x, y, z, gravityDirection);
+        // Entity#move takes world movement outside the entity's own tick
+        return net.memezforbeanz.gravityapi.util.VelocityFrames.inFieldFrame(entity, new Vec3(x, y, z));
     }
 }

@@ -1,5 +1,7 @@
 package net.memezforbeanz.gravityapi.capabilities;
 
+import net.memezforbeanz.gravityapi.util.VelocityFrames;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -832,8 +834,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
      */
     public void applyFreeFallAcceleration() {
         if (pendingFreeFallAcceleration != null) {
-            entity.setDeltaMovement(entity.getDeltaMovement()
-                .add(getCurrentGravityDirection().vecWorldToPlayer(pendingFreeFallAcceleration)));
+            VelocityFrames.setWorldVelocity(entity, VelocityFrames.worldVelocity(entity).add(pendingFreeFallAcceleration));
             pendingFreeFallAcceleration = null;
         }
     }
@@ -1183,27 +1184,30 @@ public class GravityCapabilityImpl implements IGravityCapability {
         }
         
         if (airborneFlip) {
-            // Landing out of a free fall keeps world momentum (the position delta is zero here for the local player)
-            entity.setDeltaMovement(reframeKeepingWorldMomentum(entity.getDeltaMovement(), oldGravity, newGravity));
+            // Landing out of a free fall keeps world momentum (the position delta is zero here for the local player);
+            // world-space velocity outside a local scope already does
+            VelocityFrames.reframeField(entity, velocityFrame(oldGravity, prevArbitraryGravityDirection),
+                velocityFrame(newGravity, arbitraryGravityDirection), true);
             return;
         }
-        Vec3 realWorldVelocity = getRealWorldVelocity(entity, oldGravity);
+        // Inside a local scope the field is in the old frame (and the local player's real motion is its
+        // position delta); outside one it is the stored world velocity
+        GravityDirection toFrame = velocityFrame(newGravity, arbitraryGravityDirection);
+        Vec3 realWorldVelocity = VelocityFrames.isLocal(entity) ? getRealWorldVelocity(entity) : entity.getDeltaMovement();
         if (rotationParameters.rotateVelocity()) {
             // Rotate velocity with gravity, this will cause things to appear to take a sharp turn
             Vector3f worldSpaceVec = realWorldVelocity.toVector3f();
             worldSpaceVec.rotate(RotationUtil.getRotationBetween(oldGravity, newGravity));
-            entity.setDeltaMovement(RotationUtil.vecWorldToPlayer(new Vec3(worldSpaceVec), newGravity));
+            realWorldVelocity = new Vec3(worldSpaceVec);
         }
-        else {
-            // Velocity will be conserved relative to the world, will result in more natural motion
-            entity.setDeltaMovement(RotationUtil.vecWorldToPlayer(realWorldVelocity, newGravity));
-        }
+        // Otherwise velocity is conserved relative to the world, for more natural motion
+        VelocityFrames.setFieldFromWorld(entity, realWorldVelocity, toFrame);
     }
     
     // getVelocity() does not return the actual velocity. It returns the velocity plus acceleration.
     // Even if the entity is standing still, getVelocity() will still give a downwards vector.
     // The real velocity is this tick position subtract last tick position
-    private static Vec3 getRealWorldVelocity(Entity entity, Direction prevGravityDirection) {
+    private static Vec3 getRealWorldVelocity(Entity entity) {
         if (entity.isControlledByLocalInstance()) {
             return new Vec3(
                 entity.getX() - entity.xo,
@@ -1212,7 +1216,21 @@ public class GravityCapabilityImpl implements IGravityCapability {
             );
         }
         
-        return RotationUtil.vecPlayerToWorld(entity.getDeltaMovement(), prevGravityDirection);
+        return VelocityFrames.worldVelocity(entity);
+    }
+
+    /** The full frame velocity is held in for a cardinal direction: the arbitrary frame when it belongs to it. */
+    private static GravityDirection velocityFrame(Direction cardinal, @Nullable GravityDirection arbitrary) {
+        return arbitrary != null && arbitrary.getNearestDirection() == cardinal ? arbitrary : GravityDirection.fromDirection(cardinal);
+    }
+
+    /**
+     * Velocity across a change of frame. {@code keepWorld}: world momentum is preserved. Otherwise it turns
+     * with the frame (local components kept), e.g. a ship rotating. See {@link VelocityFrames#reframeField}.
+     */
+    private void reexpressVelocity(@Nullable GravityDirection from, @Nullable GravityDirection to, boolean keepWorld) {
+        if (to == null) return;
+        VelocityFrames.reframeField(entity, from, to, keepWorld);
     }
     
     @NotNull
@@ -1233,17 +1251,6 @@ public class GravityCapabilityImpl implements IGravityCapability {
         else {
             return Vec3.ZERO;
         }
-    }
-    
-    /** A player-frame velocity re-expressed in the new frame, world direction kept, using the exact ship-relative frames. */
-    private Vec3 reframeKeepingWorldMomentum(Vec3 velocity, Direction oldGravity, Direction newGravity) {
-        GravityDirection from = prevArbitraryGravityDirection != null
-                && prevArbitraryGravityDirection.getNearestDirection() == oldGravity
-            ? prevArbitraryGravityDirection : GravityDirection.fromDirection(oldGravity);
-        GravityDirection to = arbitraryGravityDirection != null
-                && arbitraryGravityDirection.getNearestDirection() == newGravity
-            ? arbitraryGravityDirection : GravityDirection.fromDirection(newGravity);
-        return to.vecWorldToPlayer(from.vecPlayerToWorld(velocity));
     }
 
     // Adjust position to avoid suffocation in blocks when changing gravity
@@ -1425,6 +1432,8 @@ public class GravityCapabilityImpl implements IGravityCapability {
         if (shipMotionOnly) {
             prevGravityDirection = currGravityDirection;
             entity.fallDistance = 0;
+            // The frame turned with the ship: velocity turns with it (ship-relative motion)
+            reexpressVelocity(prevArbitraryGravityDirection, arbitraryGravityDirection, false);
         } else if (shipFrameChange) {
             prevGravityDirection = currGravityDirection;
             applyShipFrameChange(prevArbitraryGravityDirection, arbitraryGravityDirection, currentRotationParameters);
@@ -1460,6 +1469,9 @@ public class GravityCapabilityImpl implements IGravityCapability {
                     sourceDir, targetDir,
                     currentRotationParameters, false
                 );
+            } else {
+                // Same cardinal: the tilted frame still goes, keeping world momentum
+                reexpressVelocity(prevArbitraryGravityDirection, GravityDirection.fromDirection(targetDir), true);
             }
             // The ship hitbox was never transformed
             entity.fallDistance = 0;
@@ -1497,19 +1509,17 @@ public class GravityCapabilityImpl implements IGravityCapability {
 
         entity.fallDistance = 0;
 
-        if (prevArbitraryGravityDirection != null && !prevArbitraryGravityDirection.equals(arbitraryGravityDirection)) {
+        if (prevArbitraryGravityDirection == null) {
+            // Entering arbitrary gravity from its own cardinal: keep world momentum, now in the arbitrary frame
+            reexpressVelocity(GravityDirection.fromDirection(arbitraryGravityDirection.getNearestDirection()),
+                arbitraryGravityDirection, true);
+        } else if (!prevArbitraryGravityDirection.equals(arbitraryGravityDirection)) {
             Direction prevNearest = prevArbitraryGravityDirection.getNearestDirection();
             Direction currNearest = arbitraryGravityDirection.getNearestDirection();
 
-            // Re-frame velocity only when the nearest cardinal changed
-            if (prevNearest != currNearest) {
-                Vec3 currentVelocity = entity.getDeltaMovement();
-
-                Vec3 worldVelocity = RotationUtil.vecPlayerToWorld(currentVelocity, prevNearest);
-                Vec3 newFrameVelocity = RotationUtil.vecWorldToPlayer(worldVelocity, currNearest);
-
-                entity.setDeltaMovement(newFrameVelocity);
-            }
+            // Within one cardinal the velocity turns with the frame (a ship rotating); crossing to another
+            // cardinal keeps world momentum
+            reexpressVelocity(prevArbitraryGravityDirection, arbitraryGravityDirection, prevNearest != currNearest);
         }
 
         if (entity.level().isClientSide() && animation != null && prevArbitraryGravityDirection != null) {
@@ -1542,7 +1552,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
         double dot = from.getVector().dot(to.getVector());
         long timeMs = entity.level().getGameTime() * 50;
         if (dot >= SHIP_FACE_CHANGE_DOT) {
-            entity.setDeltaMovement(to.vecWorldToPlayer(from.vecPlayerToWorld(entity.getDeltaMovement())));
+            VelocityFrames.reframeField(entity, from, to, true);
             if (entity.level().isClientSide() && animation != null) {
                 animation.startArbitraryRotationAnimation(to, from, parameters.rotationTimeMS(), entity, timeMs);
             }
@@ -1573,11 +1583,11 @@ public class GravityCapabilityImpl implements IGravityCapability {
             : QuaternionUtil.getRotationBetween(from.getVector(), to.getVector());
 
         // deltaMovement is ship-relative (the dragger carries the ship's motion), in the gravity frame
-        Vec3 worldVelocity = from.vecPlayerToWorld(entity.getDeltaMovement());
+        Vec3 worldVelocity = VelocityFrames.worldVelocity(entity);
         if (!airborneFlip && parameters.rotateVelocity()) {
             worldVelocity = QuaternionUtil.rotate(worldVelocity, turn);
         }
-        entity.setDeltaMovement(to.vecWorldToPlayer(worldVelocity));
+        VelocityFrames.setFieldFromWorld(entity, worldVelocity, to);
 
         Quaternionf oldView = QuaternionUtil.getViewRotation(entity.getXRot(), entity.getYRot());
         Vec3 look = from.vecPlayerToWorld(RotationUtil.rotToVec(entity.getYRot(), entity.getXRot()));

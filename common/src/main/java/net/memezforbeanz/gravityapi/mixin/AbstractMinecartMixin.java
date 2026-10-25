@@ -28,4 +28,14 @@ public abstract class AbstractMinecartMixin extends Entity {
     private double multiplyGravity(double x) {
         return x * GravityChangerAPI.getGravityStrength(this);
     }
+
+    /** Cart-on-cart collisions average both carts' velocities: do it with both in world space. */
+    @com.llamalad7.mixinextras.injector.wrapmethod.WrapMethod(method = "push(Lnet/minecraft/world/entity/Entity;)V")
+    private void gravityapi$pushInWorldSpace(net.minecraft.world.entity.Entity other,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        net.memezforbeanz.gravityapi.util.VelocityFrames.inWorldSpace(() -> {
+            original.call(other);
+            return null;
+        }, (net.minecraft.world.entity.Entity) (Object) this, other);
+    }
 }
