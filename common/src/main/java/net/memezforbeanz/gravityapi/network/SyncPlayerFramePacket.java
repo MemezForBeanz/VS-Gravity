@@ -16,6 +16,8 @@ import org.jetbrains.annotations.Nullable;
  * Client-to-server report of the local player's gravity frame, so the server replays its movement
  * and places its eyes and look ray in the frame the client moved in. Only a claim: the server
  * checks it in {@link GravityCapabilityImpl#getAuthoritativeGravityDirection()}.
+ * <p>
+ * Adapted for VS Gravity in December 2026 under GPL-3.0.
  */
 public final class SyncPlayerFramePacket {
     private final Vec3 gravityVector;
@@ -63,16 +65,20 @@ public final class SyncPlayerFramePacket {
         }
     }
 
+    /** Finite and long enough to normalize. NaN would make every later overlap test come out false. */
+    private static boolean isDirection(Vec3 v) {
+        double lengthSqr = v.lengthSqr();
+        return Double.isFinite(lengthSqr) && lengthSqr >= 1.0E-6;
+    }
+
     public static final class Handler {
         public static boolean onMessage(SyncPlayerFramePacket message, Supplier<NetworkManager.PacketContext> ctx) {
             ctx.get().queue(() -> {
                 if (!(ctx.get().getPlayer() instanceof ServerPlayer player)) {
                     return;
                 }
-                if (!Double.isFinite(message.gravityVector.x)
-                        || !Double.isFinite(message.gravityVector.y)
-                        || !Double.isFinite(message.gravityVector.z)
-                        || message.gravityVector.lengthSqr() < 1.0E-6) {
+                if (!isDirection(message.gravityVector)
+                        || (message.anchorShipLocal != null && !isDirection(message.anchorShipLocal))) {
                     return;
                 }
                 GravityCapabilityImpl comp = GravityChangerAPI.getGravityComponentEarly(player);
@@ -82,12 +88,12 @@ public final class SyncPlayerFramePacket {
                 GravityDirection frame = message.isCardinal
                         ? GravityDirection.fromVector(message.gravityVector)
                         : GravityDirection.shipRelative(message.gravityVector);
-                if (message.anchorShipId != null && message.anchorShipLocal != null && VS2Integration.isVS2Loaded()) {
-                    GravityDirection anchored = VS2Helper.anchorToShipById(
-                            player.level(), message.anchorShipId, message.anchorShipLocal
-                    );
-                    if (anchored != null) {
-                        frame = anchored;
+                if (message.anchorShipId != null && message.anchorShipLocal != null) {
+                    // Without the ship the claim can't be checked or followed: leave the server's own frame
+                    frame = VS2Integration.isVS2Loaded() ? VS2Helper.anchorToShipById(
+                            player.level(), message.anchorShipId, message.anchorShipLocal) : null;
+                    if (frame == null) {
+                        return;
                     }
                 }
                 comp.getFrameState().recordClientFrame(frame, player.level().getGameTime());

@@ -132,6 +132,35 @@ public final class ServerMovementGameTests {
         });
     }
 
+    /** A malformed frame must not reach the collision checks, where NaN passes for "no overlap". */
+    @GameTest(template = EMPTY)
+    public static void malformedClientFrameIsDropped(GameTestHelper helper) {
+        withPlayer(helper, player -> {
+            setOwnGravity(player, LEANING);
+            reportClientFrame(player, new Vec3(Double.NaN, -1, 0));
+            assertClose(LEANING.normalize(),
+                    GravityChangerAPI.getAuthoritativeGravityDirection(player).getVector(), "frame after a NaN report");
+        });
+    }
+
+    /** Standing on a 1.5-tall wall under slightly tilted gravity: no sinking in and popping out. */
+    @GameTest(template = EMPTY)
+    public static void standsStillOnAWallTop(GameTestHelper helper) {
+        withPlayer(helper, player -> {
+            setOwnGravity(player, new Vec3(-0.0875, -1, 0));
+            BlockPos block = new BlockPos(6, 4, 5);
+            helper.setBlock(block, Blocks.COBBLESTONE_WALL);
+            Vec3 top = Vec3.atLowerCornerOf(helper.absolutePos(block)).add(0.5, 1.5, 0.5);
+            player.absMoveTo(top.x, top.y + 0.01, top.z);
+            for (int tick = 0; tick < 20; tick++) {
+                player.move(MoverType.SELF, new Vec3(0, -0.0784, 0));
+                if (Math.abs(player.getY() - top.y) > 0.03) {
+                    helper.fail("Feet at " + (player.getY() - top.y) + " from the wall's top on move " + tick);
+                }
+            }
+        });
+    }
+
     private static void setOwnGravity(ServerPlayer player, Vec3 down) {
         GravityCapabilityImpl gravity = GravityChangerAPI.getGravityComponent(player);
         gravity.applyGravityDirectionEffect(GravityDirection.shipRelative(down), RotationParameters.getDefault(), 100);
@@ -150,7 +179,8 @@ public final class ServerMovementGameTests {
     }
 
     private static void assertClose(Vec3 expected, Vec3 actual, String what) {
-        if (actual == null || expected.distanceTo(actual) > 1.0E-3) {
+        // Negated so that NaN fails
+        if (actual == null || !(expected.distanceTo(actual) <= 1.0E-3)) {
             throw new net.minecraft.gametest.framework.GameTestAssertException(
                     "Wrong " + what + ": expected " + expected + ", got " + actual);
         }

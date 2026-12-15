@@ -140,7 +140,7 @@ public final class MinecraftObstacleCollector {
         return CapsuleCollider.fits(toVec3d(feetPos), toVec3d(up), width, height, obstacles);
     }
 
-    /** Pose-fit test against world blocks only, the blocks vanilla's server movement checks look at. */
+    /** Pose-fit test against world blocks and solid entities, which vanilla's server movement checks look at. */
     public static boolean fitsInWorld(Entity entity, Vec3 feetPos, Vec3 up, double width, double height) {
         return CapsuleCollider.fits(toVec3d(feetPos), toVec3d(up), width, height,
                 worldObstaclesAt(entity, feetPos, up, width, height));
@@ -156,11 +156,6 @@ public final class MinecraftObstacleCollector {
         double width = entity.getBbWidth();
         double height = entity.getBbHeight();
         List<CollisionObstacle> obstacles = worldObstaclesAt(entity, to, up, width, height);
-        for (VoxelShape shape : entity.level().getEntityCollisions(entity, makeCapsuleEnvelope(to, up, width, height))) {
-            for (AABB part : shape.toAabbs()) {
-                obstacles.add(CollisionObstacle.worldSolid(toBox3d(part)));
-            }
-        }
         return CapsuleCollider.overlapsAnythingNew(toVec3d(from), toVec3d(to), toVec3d(up), width, height, obstacles);
     }
 
@@ -168,8 +163,13 @@ public final class MinecraftObstacleCollector {
             Entity entity, Vec3 feetPos, Vec3 up, double width, double height
     ) {
         List<CollisionObstacle> obstacles = new ArrayList<>();
-        collectBlocksInBox(entity.level(), makeCapsuleEnvelope(feetPos, up, width, height), null,
-                CollisionContext.of(entity), obstacles);
+        AABB envelope = makeCapsuleEnvelope(feetPos, up, width, height);
+        collectBlocksInBox(entity.level(), envelope, null, CollisionContext.of(entity), obstacles);
+        for (VoxelShape shape : entity.level().getEntityCollisions(entity, envelope)) {
+            for (AABB part : shape.toAabbs()) {
+                obstacles.add(CollisionObstacle.worldSolid(toBox3d(part)));
+            }
+        }
         return obstacles;
     }
 
@@ -315,11 +315,13 @@ public final class MinecraftObstacleCollector {
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         BlockPos.MutableBlockPos neighborPos = new BlockPos.MutableBlockPos();
 
+        // Fences and walls stand taller than their cell: look one cell lower for those
+        int lowestY = Math.max(level.getMinBuildHeight(), minY - 1);
         for (int x = minX; x <= maxX; x++) {
-            for (int y = minY; y <= maxY; y++) {
+            for (int y = lowestY; y <= maxY; y++) {
                 for (int z = minZ; z <= maxZ; z++) {
                     pos.set(x, y, z);
-                    if (level.hasChunkAt(pos)) {
+                    if (level.hasChunkAt(pos) && (y >= minY || level.getBlockState(pos).hasLargeCollisionShape())) {
                         addBlock(level, pos, neighborPos, transform, context, out);
                     }
                 }
@@ -369,7 +371,8 @@ public final class MinecraftObstacleCollector {
         BlockPos.MutableBlockPos neighborPos = new BlockPos.MutableBlockPos();
         for (Box3d box : boxes) {
             int minX = Mth.floor(box.minX()), maxX = Mth.floor(box.maxX());
-            int minY = Math.max(level.getMinBuildHeight(), Mth.floor(box.minY()));
+            // One cell lower: fences and walls stand taller than their cell
+            int minY = Math.max(level.getMinBuildHeight(), Mth.floor(box.minY()) - 1);
             int maxY = Math.min(level.getMaxBuildHeight() - 1, Mth.floor(box.maxY()));
             int minZ = Mth.floor(box.minZ()), maxZ = Mth.floor(box.maxZ());
             for (int cx = minX >> 4; cx <= maxX >> 4; cx++) {

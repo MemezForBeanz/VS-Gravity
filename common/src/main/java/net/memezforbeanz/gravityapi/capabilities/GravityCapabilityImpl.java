@@ -153,6 +153,9 @@ public class GravityCapabilityImpl implements IGravityCapability {
         return !isVanillaDown();
     }
 
+    /** Game time this side last had the entity under altered gravity, gentle tilts included. */
+    private long lastAlteredGravityGameTime = -1000;
+
     /** While set, every gravity query on this entity answers with this frame. */
     @Nullable
     private GravityDirection replayFrame = null;
@@ -207,8 +210,8 @@ public class GravityCapabilityImpl implements IGravityCapability {
         if (isPlainDown(reported) || !isOwnFrameVanillaDown() || clientReportedPlating != null) {
             return true;
         }
-        long sinceFlip = now - lastGravityChangeGameTime;
-        return (sinceFlip >= 0 && sinceFlip < CLIENT_FRAME_GRACE_TICKS)
+        long sinceAltered = now - lastAlteredGravityGameTime;
+        return (sinceAltered >= 0 && sinceAltered < CLIENT_FRAME_GRACE_TICKS)
                 || net.memezforbeanz.gravityapi.api.GravityFields.fieldAcceleration(entity.level(), entity.position()) != null;
     }
 
@@ -239,8 +242,9 @@ public class GravityCapabilityImpl implements IGravityCapability {
      * differ from the client's move around gravity flips and under altered gravity.
      */
     public boolean shouldRelaxMoveValidation() {
-        long sinceFlip = entity.level().getGameTime() - lastGravityChangeGameTime;
-        return !isOwnFrameVanillaDown() || !isVanillaDown() || (sinceFlip >= 0 && sinceFlip < 20);
+        long now = entity.level().getGameTime();
+        long sinceChange = now - Math.max(lastGravityChangeGameTime, lastAlteredGravityGameTime);
+        return !isOwnFrameVanillaDown() || !isVanillaDown() || (sinceChange >= 0 && sinceChange < 20);
     }
 
     /**
@@ -409,7 +413,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
     
     @Override
     public void tick() {
-        // Only an exception thrown mid-packet leaves a replay open
+        // An exception, or another mixin cancelling the packet handler, can leave a replay open
         endMovementReplay();
         if (!canChangeGravity()) {
             return;
@@ -426,6 +430,10 @@ public class GravityCapabilityImpl implements IGravityCapability {
         applyGravityChange();
 
         tickFieldFreeFall();
+
+        if (!isOwnFrameVanillaDown()) {
+            lastAlteredGravityGameTime = entity.level().getGameTime();
+        }
 
         boolean capsuleActive = useCapsuleCollision();
         if (capsuleActive) {
@@ -1480,7 +1488,8 @@ public class GravityCapabilityImpl implements IGravityCapability {
     }
     
     public Direction getCurrGravityDirection() {
-        if (replayFrame != null && replayFrame.isCardinal()) {
+        // Camera-only gravity keeps its cardinal direction DOWN, replayed or not
+        if (replayFrame != null && (replayFrame.isCardinal() || !isCameraOnlyGravity)) {
             return replayFrame.getNearestDirection();
         }
         return currGravityDirection;

@@ -34,6 +34,8 @@ import java.util.Map;
  *     <li>yaw: ship-anchored frames turn with the ship natively (undo VS2's world-yaw write);
  *     unanchored ship gravity projects facing by the ship's actual rotation.</li>
  * </ul>
+ * <p>
+ * Adapted for VS Gravity in December 2026 under GPL-3.0.
  */
 @Mixin(value = EntityDragger.class, remap = false)
 public abstract class VS2EntityDraggerMixin {

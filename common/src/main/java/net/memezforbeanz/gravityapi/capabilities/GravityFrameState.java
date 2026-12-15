@@ -8,6 +8,8 @@ import org.jetbrains.annotations.Nullable;
 /**
  * Per-entity capsule collision, ship-render attachment, and client-frame sync state.
  * Kept separate from {@link GravityCapabilityImpl} to avoid monolithic state growth.
+ * <p>
+ * Adapted for VS Gravity in December 2026 under GPL-3.0.
  */
 public final class GravityFrameState {
     /** Ticks before an unrefreshed client-reported player frame expires on the server. */
@@ -138,7 +140,12 @@ public final class GravityFrameState {
         return renderAttachDirection;
     }
 
+    /** Remember the client's frame; a malformed one is dropped, whatever its source. */
     public void recordClientFrame(GravityDirection frame, long gameTime) {
+        double lengthSqr = frame.getVector().lengthSqr();
+        if (!(lengthSqr > 0.5 && lengthSqr < 1.5)) { // also false for NaN
+            return;
+        }
         this.clientReportedFrame = frame;
         this.clientReportedGameTime = gameTime;
     }
