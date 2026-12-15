@@ -21,4 +21,12 @@ public final class PlatformHooksImpl {
     public static BlockPathTypes fluidPathType(FluidState state, BlockGetter level, BlockPos pos, Mob mob, boolean canFluidLog) {
         return null;
     }
+
+    public static boolean usesGravityAttribute() {
+        return false;
+    }
+
+    public static void syncGravityStrengthAttribute(Entity entity, double strength) {
+        // Fabric scales LivingEntity#travel's gravity constant directly in LivingEntityMixin
+    }
 }

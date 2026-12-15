@@ -17,13 +17,16 @@ import net.memezforbeanz.gravityapi.compat.vs2.ShipGravityCapabilities;
 import net.memezforbeanz.gravityapi.compat.vs2.VS2Integration;
 import net.memezforbeanz.gravityapi.api.generator.GravityGeneratorRegistry;
 import net.memezforbeanz.gravityapi.config.GravityConfig;
+import net.memezforbeanz.gravityapi.config.GravityConfigCache;
 import net.memezforbeanz.gravityapi.init.GravityMobEffects;
 import net.memezforbeanz.gravityapi.item.GravityAnchorItem;
 import net.memezforbeanz.gravityapi.mixin.EntityAccessor;
 import net.memezforbeanz.gravityapi.mob_effect.GravityDirectionMobEffect;
 import net.memezforbeanz.gravityapi.network.GravityNetwork;
+import net.memezforbeanz.gravityapi.network.SyncPlayerFramePacket;
 import net.memezforbeanz.gravityapi.network.UpdateGravityCapabilityPacket;
 import net.memezforbeanz.gravityapi.network.UpdateGravitySyncStatePacket;
+import net.memezforbeanz.gravityapi.platform.PlatformHooks;
 import net.memezforbeanz.gravityapi.util.GCUtil;
 import net.memezforbeanz.gravityapi.util.RotationUtil;
 import net.memezforbeanz.gravityapi.util.QuaternionUtil;
@@ -99,9 +102,65 @@ public class GravityCapabilityImpl implements IGravityCapability {
     // Set each tick while the entity is in a gravity generator field
     private boolean inGravityGeneratorField = false;
 
+    /** Unified capsule collision, ship attachment easing, and client-frame sync state. */
+    private final GravityFrameState frameState = new GravityFrameState();
+    private boolean prevCapsuleActive = false;
+
+    public GravityFrameState getFrameState() {
+        return frameState;
+    }
+
+    /**
+     * True when the entity is at plain world-DOWN gravity with no ship/arbitrary field active
+     * (vanilla AABB fast path).
+     */
+    public boolean isVanillaDown() {
+        if (inGravityGeneratorField || isCameraOnlyGravity) {
+            return false;
+        }
+        if (arbitraryGravityDirection != null) {
+            return arbitraryGravityDirection.equals(GravityDirection.DOWN) && !arbitraryGravityDirection.isShipAnchored();
+        }
+        return currGravityDirection == Direction.DOWN;
+    }
+
+    /**
+     * True when the rotation-invariant capsule collider owns collision, pose checks, suffocation,
+     * and sneak edge-protection for this entity. Active for all non-DOWN gravity (cardinal and
+     * arbitrary/ship alike) on non-projectile entities when {@code capsuleCollision} is enabled.
+     */
+    public boolean useCapsuleCollision() {
+        if (entity == null || !GravityConfigCache.capsuleCollision()) {
+            return false;
+        }
+        if (entity instanceof net.minecraft.world.entity.projectile.Projectile
+                || entity instanceof ExperienceOrb
+                || entity instanceof AreaEffectCloud) {
+            return false;
+        }
+        if (!canChangeGravity()) {
+            return false;
+        }
+        return !isVanillaDown();
+    }
+
+    /**
+     * Authoritative gravity direction for server-side player movement replay and look queries:
+     * prefers the controlling client's recent frame report when valid, falling back to server state.
+     */
+    public GravityDirection getAuthoritativeGravityDirection() {
+        if (entity != null && !entity.level().isClientSide() && entity instanceof Player) {
+            GravityDirection reported = frameState.getActiveClientFrame(entity.level().getGameTime());
+            if (reported != null) {
+                return reported;
+            }
+        }
+        return getCurrentGravityDirection();
+    }
+
     /**
      * Whether gravity comes from a VS ship / camera-only source, even when the direction is cardinal.
-     * The hitbox is then not transformed, only the camera rotates.
+     * Retained for downstream API compatibility.
      */
     public boolean isArbitraryGravity() {
         if (inGravityGeneratorField) {
@@ -274,7 +333,28 @@ public class GravityCapabilityImpl implements IGravityCapability {
         applyGravityChange();
 
         tickFieldFreeFall();
-        
+
+        boolean capsuleActive = useCapsuleCollision();
+        if (capsuleActive) {
+            // Keep the stored world-aligned envelope synced with the current rotated orientation
+            entity.setBoundingBox(((EntityAccessor) entity).gc_makeBoundingBox());
+        } else if (prevCapsuleActive) {
+            frameState.clearCollisionState();
+            entity.setBoundingBox(((EntityAccessor) entity).gc_makeBoundingBox());
+        }
+        prevCapsuleActive = capsuleActive;
+
+        frameState.tickAttachWeight(getCurrentGravityDirection());
+        PlatformHooks.syncGravityStrengthAttribute(entity, currGravityStrength);
+
+        if (entity.level().isClientSide() && GCUtil.isClientPlayer(entity)) {
+            GravityDirection current = getCurrentGravityDirection();
+            boolean grounded = capsuleActive ? frameState.isCapsuleGrounded() : entity.onGround();
+            if (frameState.shouldSendClientFrame(current, grounded, entity.level().getGameTime())) {
+                GravityNetwork.sendToServer(new SyncPlayerFramePacket(current, grounded));
+            }
+        }
+
         if (!entity.level().isClientSide()) {
             if (needsSync) {
                 sendSyncPacketToOtherPlayers();
@@ -293,7 +373,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
         // Anchored directions re-resolve exactly from the ship's current transform
         boolean resolvedAnchored = false;
         if (arbitraryGravityDirection != null && arbitraryGravityDirection.isShipAnchored()) {
-            GravityDirection resolved = resolveAnchored(arbitraryGravityDirection);
+            GravityDirection resolved = ShipFrameTracker.resolveAnchored(arbitraryGravityDirection);
             if (lingerArbitrary == arbitraryGravityDirection) {
                 lingerArbitrary = resolved;
             }
@@ -301,7 +381,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
             resolvedAnchored = true;
         }
         if (lingerArbitrary != null && lingerArbitrary.isShipAnchored() && lingerArbitrary != arbitraryGravityDirection) {
-            lingerArbitrary = resolveAnchored(lingerArbitrary);
+            lingerArbitrary = ShipFrameTracker.resolveAnchored(lingerArbitrary);
         }
         if (resolvedAnchored) {
             return;
@@ -316,33 +396,21 @@ public class GravityCapabilityImpl implements IGravityCapability {
         if (!hasArbitrary && !hasLinger) {
             return;
         }
-        org.joml.Quaterniond delta =
-                net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.getShipRotationDeltaThisTick(entity);
+        org.joml.Quaterniond delta = ShipFrameTracker.shipRotationDeltaThisTick(entity);
         if (delta == null) {
             return;
         }
-        GravityDirection rotatedArbitrary = hasArbitrary ? rotatedBy(arbitraryGravityDirection, delta) : null;
+        GravityDirection rotatedArbitrary = hasArbitrary ? ShipFrameTracker.rotatedBy(arbitraryGravityDirection, delta) : null;
         if (hasLinger) {
             // The linger slot usually aliases the live direction: rotate it once
             lingerArbitrary = (lingerArbitrary == arbitraryGravityDirection && rotatedArbitrary != null)
                     ? rotatedArbitrary
-                    : rotatedBy(lingerArbitrary, delta);
+                    : ShipFrameTracker.rotatedBy(lingerArbitrary, delta);
         }
         // currGravityDirection is managed by the effect path (camera-only gravity keeps it DOWN)
         if (rotatedArbitrary != null) {
             arbitraryGravityDirection = rotatedArbitrary;
         }
-    }
-
-    private static GravityDirection resolveAnchored(GravityDirection direction) {
-        org.joml.Quaterniond shipToWorld = net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.anchoredShipToWorld(direction, false);
-        return shipToWorld != null ? direction.withShipRotation(shipToWorld) : direction;
-    }
-
-    private static GravityDirection rotatedBy(GravityDirection direction, org.joml.Quaterniond rotation) {
-        net.minecraft.world.phys.Vec3 v = direction.getVector();
-        org.joml.Vector3d rotated = rotation.transform(new org.joml.Vector3d(v.x, v.y, v.z));
-        return GravityDirection.shipRelative(new net.minecraft.world.phys.Vec3(rotated.x, rotated.y, rotated.z));
     }
 
     private void tickShipGravity() {
@@ -529,7 +597,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
         else {
             currGravityDirection = baseGravityDirection;
             currGravityStrength = baseGravityStrength;
-            currGravityStrength *= GravityConfig.gravityStrengthMultiplier.get();
+            currGravityStrength *= GravityConfigCache.gravityStrengthMultiplier();
             // the rotation parameters is not being reset here
             // the rotation parameter is kept when an effect vanishes
             currentEffectPriority = Double.MIN_VALUE;
@@ -637,7 +705,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
                 lingerArbitrary = arbitraryGravityDirection;
                 lingerCameraOnly = isCameraOnlyGravity;
                 lingerRotationParameters = currentRotationParameters;
-            } else if (ticksSinceLastEffect < GravityConfig.effectLingerTicks.get()) {
+            } else if (ticksSinceLastEffect < GravityConfigCache.effectLingerTicks()) {
                 // No effect this tick, but one was active moments ago: hold it
                 ticksSinceLastEffect++;
                 currGravityDirection = lingerDirection;
@@ -764,7 +832,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
         boolean selfPropelled = (entity instanceof Player player && player.getAbilities().flying)
             || (entity instanceof LivingEntity living && living.isFallFlying());
         supported |= selfPropelled;
-        if (supported || nearSurface || !GravityConfig.fieldFreeFall.get() || !(entity instanceof LivingEntity)) {
+        if (supported || nearSurface || !GravityConfigCache.fieldFreeFall() || !(entity instanceof LivingEntity)) {
             GravityDirection direction = shipFrame
                 ? GravityDirection.shipRelative(face)
                 : GravityDirection.fromDirection(Direction.getNearest(face.x, face.y, face.z));
@@ -854,7 +922,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
             Vec3 target = getCurrentGravityDirection()
                 .vecWorldToPlayer(freeFallFace != null ? freeFallFace : freeFallPull).normalize();
             Quaternionf targetTilt = new Quaternionf().rotationTo(0, -1, 0, (float) target.x, (float) target.y, (float) target.z);
-            float maxStep = (float) (Math.PI / 2 / (GravityConfig.fieldTiltSeconds.get() * 20.0));
+            float maxStep = (float) (Math.PI / 2 / (GravityConfigCache.fieldTiltSeconds() * 20.0));
             turnToward(visualTilt, targetTilt, maxStep, TILT_APPROACH);
         } else if (FlyingMobs.isFlying(entity)) {
             // Read from the field samplers on both sides, so remote clients lean the model too
@@ -864,7 +932,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
                 Vec3 target = getCurrentGravityDirection().vecWorldToPlayer(field).normalize();
                 targetTilt.rotationTo(0, -1, 0, (float) target.x, (float) target.y, (float) target.z);
             }
-            float maxStep = (float) (Math.PI / 2 / (GravityConfig.fieldTiltSeconds.get() * 20.0));
+            float maxStep = (float) (Math.PI / 2 / (GravityConfigCache.fieldTiltSeconds() * 20.0));
             turnToward(visualTilt, targetTilt, maxStep, TILT_APPROACH);
         } else {
             turnToward(visualTilt, new Quaternionf(), TILT_RELEASE_RADIANS, 1.0f);
@@ -997,17 +1065,12 @@ public class GravityCapabilityImpl implements IGravityCapability {
 
     /** Anchor a ship-relative direction to the entity's ship. Cardinal, anchored and off-ship directions are returned as is. */
     private GravityDirection anchorToShip(GravityDirection direction, boolean prevTick) {
-        if (direction.isCardinal() || direction.isShipAnchored() || !VS2Integration.isVS2Loaded()) {
-            return direction;
-        }
-        GravityDirection anchored =
-                net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.anchorToEntityShip(entity, direction, prevTick);
-        return anchored != null ? anchored : direction;
+        return ShipFrameTracker.anchorToShip(entity, direction, prevTick);
     }
 
     /** Limit how far gravity turns per change: larger changes are interpolated by the configured maximum. */
     private GravityDirection applyAngleLimiting(GravityDirection targetDirection) {
-        if (!GravityConfig.smoothArbitraryGravity.get()) {
+        if (!GravityConfigCache.smoothArbitraryGravity()) {
             return targetDirection;
         }
 
@@ -1030,7 +1093,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
         double angleRadians = Math.acos(dot);
         double angleDegrees = Math.toDegrees(angleRadians);
 
-        double maxAngle = GravityConfig.maxGravityChangeAngle.get();
+        double maxAngle = GravityConfigCache.maxGravityChangeAngle();
 
         if (angleDegrees <= maxAngle) {
             return targetDirection;
@@ -1092,7 +1155,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
         if (!Double.isNaN(pendingStrengthOverride)) {
             strengthOverride = pendingStrengthOverride;
             ticksSinceStrengthOverride = 0;
-        } else if (ticksSinceStrengthOverride < GravityConfig.effectLingerTicks.get()) {
+        } else if (ticksSinceStrengthOverride < GravityConfigCache.effectLingerTicks()) {
             ticksSinceStrengthOverride++;
         } else {
             strengthOverride = Double.NaN;
@@ -1123,10 +1186,8 @@ public class GravityCapabilityImpl implements IGravityCapability {
             return;
         }
         
-        // Arbitrary (ship) gravity keeps the hitbox unchanged
-        if (!isArbitraryGravity()) {
-            entity.setBoundingBox(((EntityAccessor) entity).gc_makeBoundingBox());
-        }
+        // Always refresh the bounding box (rotated capsule envelope when capsule collision is active)
+        entity.setBoundingBox(((EntityAccessor) entity).gc_makeBoundingBox());
 
         // A weird thing is that,
         // using `entity.setPos(entity.position())` to a painting on client side
@@ -1162,8 +1223,11 @@ public class GravityCapabilityImpl implements IGravityCapability {
         entity.yOld = newLastTickPos.y;
         entity.zOld = newLastTickPos.z;
         
-        // In mid-air, back out along the new up
-        adjustEntityPosition(airborneFlip ? newGravity : oldGravity, newGravity, entity.getBoundingBox());
+        // In mid-air, back out along the new up (skipped under capsule collision, whose sweep
+        // depenetrates along exact surface normals)
+        if (!useCapsuleCollision()) {
+            adjustEntityPosition(airborneFlip ? newGravity : oldGravity, newGravity, entity.getBoundingBox());
+        }
 
         if (!entity.level().isClientSide()) {
             // The client folds the tilt into its flip animation; the server just drops it
@@ -1248,7 +1312,7 @@ public class GravityCapabilityImpl implements IGravityCapability {
 
     // Adjust position to avoid suffocation in blocks when changing gravity
     private void adjustEntityPosition(Direction oldGravity, Direction newGravity, AABB entityBoundingBox) {
-        if (!GravityConfig.adjustPositionAfterChangingGravity.get()) {
+        if (!GravityConfigCache.adjustPositionAfterChangingGravity()) {
             return;
         }
         

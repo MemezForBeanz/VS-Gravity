@@ -61,6 +61,37 @@ public abstract class GravityChangerAPI {
         return comp != null && comp.isShipGravityPhysics();
     }
 
+    /**
+     * Whether the rotation-invariant capsule collider owns collision, pose checks, suffocation,
+     * and sneak edge-protection for {@code entity}. True for all non-DOWN gravity (cardinal and
+     * arbitrary/ship alike) on non-projectile entities when capsule collision is enabled.
+     */
+    public static boolean useCapsuleCollision(Entity entity) {
+        GravityCapabilityImpl comp = getGravityComponentEarly(entity);
+        return comp != null && comp.useCapsuleCollision();
+    }
+
+    /** True when {@code entity} is at plain world-DOWN gravity with no ship/arbitrary frame active. */
+    public static boolean isVanillaDown(Entity entity) {
+        GravityCapabilityImpl comp = getGravityComponentEarly(entity);
+        return comp == null || comp.isVanillaDown();
+    }
+
+    /**
+     * Authoritative gravity direction for server-side player movement replay and look rays
+     * (prefers the controlling client's recent synced frame when present).
+     */
+    public static GravityDirection getAuthoritativeGravityDirection(Entity entity) {
+        GravityCapabilityImpl comp = getGravityComponentEarly(entity);
+        return comp != null ? comp.getAuthoritativeGravityDirection() : GravityDirection.DOWN;
+    }
+
+    /** Per-entity capsule collision, ship attachment, and client-frame sync state. */
+    public static @Nullable net.memezforbeanz.gravityapi.capabilities.GravityFrameState getFrameState(Entity entity) {
+        GravityCapabilityImpl comp = getGravityComponentEarly(entity);
+        return comp != null ? comp.getFrameState() : null;
+    }
+
     /** Add the entity's pending field free-fall acceleration (from travel). */
     public static void applyFreeFallAcceleration(Entity entity) {
         GravityCapabilityImpl comp = getGravityComponentEarly(entity);

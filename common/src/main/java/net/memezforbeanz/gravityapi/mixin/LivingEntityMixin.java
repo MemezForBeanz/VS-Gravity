@@ -16,6 +16,8 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.memezforbeanz.gravityapi.api.GravityChangerAPI;
 import net.memezforbeanz.gravityapi.api.GravityDirection;
+import net.memezforbeanz.gravityapi.collision.MinecraftObstacleCollector;
+import net.memezforbeanz.gravityapi.platform.PlatformHooks;
 import net.memezforbeanz.gravityapi.util.RotationUtil;
 
 import net.minecraft.core.BlockPos;
@@ -198,7 +200,15 @@ public abstract class LivingEntityMixin extends Entity {
     private void inject_getBoundingBox(Pose pose, CallbackInfoReturnable<AABB> cir) {
         Entity self = (Entity) (Object) this;
 
-        // Arbitrary (VS ship) gravity keeps the vanilla hitbox
+        if (GravityChangerAPI.useCapsuleCollision(self)) {
+            GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
+            Vec3 frameUp = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 1.0D, 0.0D)).normalize();
+            EntityDimensions dims = this.getDimensions(pose);
+            cir.setReturnValue(MinecraftObstacleCollector.makeCapsuleEnvelope(Vec3.ZERO, frameUp, dims.width, dims.height));
+            return;
+        }
+
+        // Legacy fallback when capsuleCollision is disabled
         if (GravityChangerAPI.isArbitraryGravity(self)) return;
 
         Direction gravityDirection = GravityChangerAPI.getGravityDirection(self);
@@ -525,12 +535,14 @@ public abstract class LivingEntityMixin extends Entity {
         GravityChangerAPI.applyFreeFallAcceleration(this);
     }
 
-    // Scales every store to travel's gravity d0: vanilla stores 0.08, then 0.01 under slow falling; Forge stores
-    // 0.08, then overwrites it with the ENTITY_GRAVITY attribute (slow falling included)
+    // On Fabric, scale travel's hardcoded gravity constant directly.
+    // On Forge, PlatformHooks applies a transient MULTIPLY_TOTAL modifier on forge:entity_gravity
+    // so strength composes cleanly with Slow Falling and other mods without double-scaling here.
     @ModifyVariable(method = "Lnet/minecraft/world/entity/LivingEntity;travel(Lnet/minecraft/world/phys/Vec3;)V", at = @At("STORE"), ordinal = 0)
     private double multiplyGravity(double constant) {
-        // Always applied, under ship gravity too: it keeps the entity pressed onto the deck so onGround
-        // and ground friction work (the ship-space collision cancels it exactly)
+        if (PlatformHooks.usesGravityAttribute()) {
+            return constant;
+        }
         return constant * GravityChangerAPI.getGravityStrength(this);
     }
     

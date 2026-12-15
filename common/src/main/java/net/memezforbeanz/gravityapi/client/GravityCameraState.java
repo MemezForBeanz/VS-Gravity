@@ -3,6 +3,7 @@ package net.memezforbeanz.gravityapi.client;
 import net.memezforbeanz.gravityapi.RotationAnimation;
 import net.memezforbeanz.gravityapi.api.GravityChangerAPI;
 import net.memezforbeanz.gravityapi.api.GravityDirection;
+import net.memezforbeanz.gravityapi.capabilities.GravityFrameState;
 import net.memezforbeanz.gravityapi.compat.vs2.VS2Helper;
 import net.minecraft.world.entity.Entity;
 import org.joml.Quaternionf;
@@ -66,11 +67,19 @@ public class GravityCameraState {
         }
 
         Quaternionf smoothedRotation;
-        if (lastSmoothedRotation == null
-                || (gravityDirection.isShipAnchored() && (!animating || animation.isShipRelative()))) {
-            // On a ship the target already follows the ship's render transform per frame; filtering
-            // would only make the view trail a spinning ship
+        if (lastSmoothedRotation == null) {
             smoothedRotation = new Quaternionf(targetRotation);
+        } else if (gravityDirection.isShipAnchored() && (!animating || animation.isShipRelative())) {
+            // Ease smoothly into exact ship-render tracking via per-frame attachWeight so boarding
+            // or leaving a spinning ship never pops on a single tick boundary.
+            GravityFrameState state = GravityChangerAPI.getFrameState(entity);
+            float attachWeight = state != null ? state.getAttachWeight(partialTick(entity, timeMs)) : 1.0f;
+            if (attachWeight >= 0.999f) {
+                smoothedRotation = new Quaternionf(targetRotation);
+            } else {
+                float alpha = Math.max(attachWeight, smoothingAlpha(dtMs, TRACK_TAU_MS));
+                smoothedRotation = new Quaternionf(lastSmoothedRotation).slerp(targetRotation, alpha);
+            }
         } else {
             // The animation provides the path for big flips; the filter only irons out retargets and jitter
             smoothedRotation = new Quaternionf(lastSmoothedRotation)

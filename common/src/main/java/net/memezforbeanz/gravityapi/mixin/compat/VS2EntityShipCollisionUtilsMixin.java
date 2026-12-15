@@ -16,22 +16,24 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /**
- * Disables VS2's world-space entity-vs-ship collision for entities with ship gravity physics:
- * their ship collision runs in ship space (see {@code EntityMixin#collideOnShip}), and two solvers
- * fought over the same movement, sliding entities off the deck.
+ * Disables VS2's world-space entity-vs-ship polygon collision whenever the capsule collider (or
+ * legacy ship-gravity physics) owns collision. Our capsule already resolves exact contacts against
+ * every intersecting ship's real shipyard blocks, whereas VS2 would collide our loose world-aligned
+ * envelope AABB against the ship and push entities off tilted decks.
+ * <p>
+ * Priority 500 ensures this skip runs before VLib's cancellable HEAD injection on the same method.
  */
 @Pseudo
-@Mixin(targets = "org.valkyrienskies.mod.common.util.EntityShipCollisionUtils", remap = false)
+@Mixin(targets = "org.valkyrienskies.mod.common.util.EntityShipCollisionUtils", priority = 500, remap = false)
 public class VS2EntityShipCollisionUtilsMixin {
 
     @Inject(method = "adjustEntityMovementForShipCollisions", at = @At("HEAD"), cancellable = true, remap = false)
     private void gravityapi$skipShipCollisionForArbitraryGravity(
-        Entity entity, Vec3 movement, AABB entityBoundingBox, Level world,
-        CallbackInfoReturnable<Vec3> cir
+            Entity entity, Vec3 movement, AABB entityBoundingBox, Level world,
+            CallbackInfoReturnable<Vec3> cir
     ) {
-        // entity is nullable on VS2's side. Strict check: entities merely near a ship keep VS2's
-        // collision, their only ship collision
-        if (entity != null && GravityChangerAPI.isShipGravityPhysics(entity)) {
+        if (entity != null && (GravityChangerAPI.useCapsuleCollision(entity)
+                || GravityChangerAPI.isShipGravityPhysics(entity))) {
             if (entity instanceof Player && ShipCollisionDebug.shouldLog(entity)) {
                 ShipCollisionDebug.log("[vs2skip] {} skipped VS2 ship polygon collision, movement={}",
                         entity.level().isClientSide() ? "C" : "S", movement);

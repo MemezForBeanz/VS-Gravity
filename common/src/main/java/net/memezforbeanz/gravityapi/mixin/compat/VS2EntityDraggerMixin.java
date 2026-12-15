@@ -5,6 +5,7 @@ import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.memezforbeanz.gravityapi.api.GravityChangerAPI;
 import net.memezforbeanz.gravityapi.api.GravityDirection;
 import net.memezforbeanz.gravityapi.compat.vs2.VS2Helper;
+import net.memezforbeanz.gravityapi.util.GCUtil;
 import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
@@ -13,6 +14,7 @@ import org.joml.Quaterniond;
 import org.joml.Quaternionf;
 import org.joml.Vector3d;
 import org.joml.Vector3f;
+import org.objectweb.asm.Opcodes;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
@@ -24,33 +26,33 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 
 /**
- * Makes VS2's entity dragger correct under ship gravity:
+ * Makes VS2's entity dragger consistent under capsule and ship-anchored gravity:
  * <ul>
  *     <li>impulses: VS2 pushes in world space; velocity here is in the gravity frame;</li>
- *     <li>yaw: VS2 turns entities by a world-yaw delta, wrong under ship gravity. Ship-anchored
- *     frames are locked to the ship, so VS2's change is undone; other ship gravity turns the
- *     facing by the ship's actual rotation.</li>
+ *     <li>carry origin: attached local players carry from current position instead of {@code xo/yo/zo}
+ *     so tick carry matches VS2's per-frame render-ride on fast-spinning ships;</li>
+ *     <li>yaw: ship-anchored frames turn with the ship natively (undo VS2's world-yaw write);
+ *     unanchored ship gravity projects facing by the ship's actual rotation.</li>
  * </ul>
  */
 @Mixin(value = EntityDragger.class, remap = false)
 public abstract class VS2EntityDraggerMixin {
 
-    /** Rotations captured before VS2 drags; per thread (the integrated server and client drag concurrently). */
+    /** Rotations captured before VS2 drags; per thread (integrated server and client drag concurrently). */
     @Unique
     private static final ThreadLocal<Map<Entity, float[]>> gravityapi$rotationsBeforeDrag =
             ThreadLocal.withInitial(IdentityHashMap::new);
 
     /**
-     * Skip the "boarded a different ship" impulse for ship-gravity entities: our collision resolves
-     * the deck inside the same collide call, so VS2 saw a fresh boarding every tick and fed each
-     * uneven step back as a velocity kick.
+     * Skip the "boarded a different ship" impulse for capsule/ship-gravity entities: our collision
+     * resolves the deck directly, so VS2 otherwise sees repeated boardings and kicks velocity.
      */
     @WrapOperation(
             method = "dragEntitiesWithShips",
             at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;push(DDD)V", ordinal = 0, remap = true)
     )
     private void gravityapi$skipBoardingImpulse(Entity entity, double x, double y, double z, Operation<Void> original) {
-        if (GravityChangerAPI.isShipGravityPhysics(entity)) {
+        if (GravityChangerAPI.useCapsuleCollision(entity) || GravityChangerAPI.isShipGravityPhysics(entity)) {
             return;
         }
         gravityapi$pushInGravityFrame(entity, x, y, z, original);
@@ -63,6 +65,47 @@ public abstract class VS2EntityDraggerMixin {
     )
     private void gravityapi$leavingImpulse(Entity entity, double x, double y, double z, Operation<Void> original) {
         gravityapi$pushInGravityFrame(entity, x, y, z, original);
+    }
+
+    /**
+     * On spinning ships, VS2 carries from {@code xo/yo/zo} and adds the player's step unturned,
+     * while its render-ride rotates the step with the ship. Carrying an attached local player from
+     * current coordinates aligns tick carry with per-frame render-ride.
+     */
+    @WrapOperation(
+            method = "dragEntitiesWithShips",
+            at = @At(value = "FIELD", target = "Lnet/minecraft/world/entity/Entity;xo:D", opcode = Opcodes.GETFIELD, remap = true),
+            require = 0
+    )
+    private double gravityapi$carryFromX(Entity entity, Operation<Double> original) {
+        return gravityapi$carriesWholeStep(entity) ? entity.getX() : original.call(entity);
+    }
+
+    @WrapOperation(
+            method = "dragEntitiesWithShips",
+            at = @At(value = "FIELD", target = "Lnet/minecraft/world/entity/Entity;yo:D", opcode = Opcodes.GETFIELD, remap = true),
+            require = 0
+    )
+    private double gravityapi$carryFromY(Entity entity, Operation<Double> original) {
+        return gravityapi$carriesWholeStep(entity) ? entity.getY() : original.call(entity);
+    }
+
+    @WrapOperation(
+            method = "dragEntitiesWithShips",
+            at = @At(value = "FIELD", target = "Lnet/minecraft/world/entity/Entity;zo:D", opcode = Opcodes.GETFIELD, remap = true),
+            require = 0
+    )
+    private double gravityapi$carryFromZ(Entity entity, Operation<Double> original) {
+        return gravityapi$carriesWholeStep(entity) ? entity.getZ() : original.call(entity);
+    }
+
+    @Unique
+    private static boolean gravityapi$carriesWholeStep(Entity entity) {
+        return entity != null
+                && entity.level().isClientSide()
+                && GCUtil.isClientPlayer(entity)
+                && GravityChangerAPI.useCapsuleCollision(entity)
+                && GravityChangerAPI.getGravityDirectionVec(entity).isShipAnchored();
     }
 
     @Unique
@@ -81,7 +124,7 @@ public abstract class VS2EntityDraggerMixin {
         Map<Entity, float[]> rotations = gravityapi$rotationsBeforeDrag.get();
         rotations.clear();
         for (Entity entity : entities) {
-            if (GravityChangerAPI.isShipGravityPhysics(entity)) {
+            if (GravityChangerAPI.useCapsuleCollision(entity) || GravityChangerAPI.isShipGravityPhysics(entity)) {
                 LivingEntity living = entity instanceof LivingEntity l ? l : null;
                 rotations.put(entity, new float[]{entity.getYRot(), entity.getYHeadRot(),
                         living != null ? living.yBodyRot : 0.0F, entity.yRotO,

@@ -195,16 +195,19 @@ public abstract class EntityRenderDispatcherMixin {
         ordinal = 0
     )
     private static AABB modify_renderHitbox_Box_0(AABB box, PoseStack matrices, VertexConsumer vertices, Entity entity, float tickDelta) {
-        // Skip transformation for arbitrary gravity (VS ships) - show vanilla hitbox
-        if (GravityChangerAPI.isArbitraryGravity(entity)) {
-            return box;
-        }
-
         GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(entity);
         if (gravityDirection.equals(GravityDirection.DOWN)) {
             return box;
         }
-        
+        // Under capsule collision render the true local-space entity body dimensions rather than the
+        // rotated world-aligned envelope, so F3+B matches the tilted entity silhouette.
+        if (GravityChangerAPI.useCapsuleCollision(entity)) {
+            double hw = entity.getBbWidth() * 0.5D;
+            return new AABB(-hw, 0.0D, -hw, hw, entity.getBbHeight(), hw);
+        }
+        if (GravityChangerAPI.isArbitraryGravity(entity)) {
+            return box;
+        }
         return RotationUtil.boxWorldToPlayer(box, gravityDirection);
     }
     
@@ -217,17 +220,11 @@ public abstract class EntityRenderDispatcherMixin {
         )
     )
     private static Vec3 redirectViewVector(Entity instance, float partialTicks) {
-        // Skip transformation for arbitrary gravity (VS ships)
-        if (GravityChangerAPI.isArbitraryGravity(instance)) {
-            return instance.getViewVector(partialTicks);
-        }
-
         Vec3 viewVector = instance.getViewVector(partialTicks);
         GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(instance);
         if (gravityDirection.equals(GravityDirection.DOWN)) {
             return viewVector;
         }
-        
-        return RotationUtil.vecWorldToPlayer(viewVector, gravityDirection);
+        return gravityDirection.vecWorldToPlayer(viewVector);
     }
 }

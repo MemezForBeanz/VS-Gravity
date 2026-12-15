@@ -10,8 +10,8 @@ import org.spongepowered.asm.mixin.injection.ModifyConstant;
 import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.memezforbeanz.gravityapi.api.GravityChangerAPI;
+import net.memezforbeanz.gravityapi.api.GravityDirection;
 import net.memezforbeanz.gravityapi.capabilities.GravityCapabilityImpl;
-import net.memezforbeanz.gravityapi.util.RotationUtil;
 
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerPlayer;
@@ -21,27 +21,25 @@ import net.minecraft.world.phys.Vec3;
 
 @Mixin(ServerGamePacketListenerImpl.class)
 public abstract class ServerGamePacketListenerImplMixin {
-    private static double gravitychanger$onPlayerMove_playerMovementY;
-    
     @Shadow
     public ServerPlayer player;
-    
+
     @Shadow
-    private static double clampHorizontal(double d) {return 0;}
-    
-    ;
-    
+    private static double clampHorizontal(double d) {
+        return 0;
+    }
+
     @Shadow
-    private static double clampVertical(double d) {return 0;}
-    
-    ;
-    
+    private static double clampVertical(double d) {
+        return 0;
+    }
+
     @Shadow
     private double lastGoodX;
-    
+
     @Shadow
     private double lastGoodY;
-    
+
     @Shadow
     private double lastGoodZ;
 
@@ -53,12 +51,11 @@ public abstract class ServerGamePacketListenerImplMixin {
         )
     )
     private Vec3 modify_onPlayerMove_move_1(Vec3 vec3d) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(this.player);
-        if (gravityDirection == Direction.DOWN) {
+        GravityDirection gravityDirection = GravityChangerAPI.getAuthoritativeGravityDirection(this.player);
+        if (gravityDirection.equals(GravityDirection.DOWN)) {
             return vec3d;
         }
-
-        return RotationUtil.vecWorldToPlayer(vec3d, gravityDirection);
+        return gravityDirection.vecWorldToPlayer(vec3d);
     }
 
     /**
@@ -75,9 +72,9 @@ public abstract class ServerGamePacketListenerImplMixin {
         if (gravityDirection != Direction.DOWN) {
             return Double.MAX_VALUE;
         }
-        GravityCapabilityImpl comp = GravityChangerAPI.getGravityComponent(this.player);
+        GravityCapabilityImpl comp = GravityChangerAPI.getGravityComponentEarly(this.player);
         if (comp != null) {
-            if (comp.isShipGravityPhysics()) {
+            if (comp.useCapsuleCollision() || comp.isShipGravityPhysics()) {
                 return Double.MAX_VALUE;
             }
             long sinceFlip = this.player.level().getGameTime() - comp.lastGravityChangeGameTime;
@@ -97,12 +94,11 @@ public abstract class ServerGamePacketListenerImplMixin {
         index = 1
     )
     private Vec3 modify_onVehicleMove_move_0(Vec3 vec3d) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(this.player);
-        if (gravityDirection == Direction.DOWN) {
+        GravityDirection gravityDirection = GravityChangerAPI.getAuthoritativeGravityDirection(this.player);
+        if (gravityDirection.equals(GravityDirection.DOWN)) {
             return vec3d;
         }
-        
-        return RotationUtil.vecWorldToPlayer(vec3d, gravityDirection);
+        return gravityDirection.vecWorldToPlayer(vec3d);
     }
 
     @WrapOperation(
@@ -113,10 +109,11 @@ public abstract class ServerGamePacketListenerImplMixin {
         )
     )
     private AABB modify_onVehicleMove_move_0(AABB instance, double x, double y, double z, Operation<AABB> original) {
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(this.player);
-        Vec3 argVec = new Vec3(x, y, z);
-        argVec = RotationUtil.vecWorldToPlayer(argVec, gravityDirection);
+        GravityDirection gravityDirection = GravityChangerAPI.getAuthoritativeGravityDirection(this.player);
+        if (gravityDirection.equals(GravityDirection.DOWN)) {
+            return original.call(instance, x, y, z);
+        }
+        Vec3 argVec = gravityDirection.vecWorldToPlayer(new Vec3(x, y, z));
         return original.call(instance, argVec.x, argVec.y, argVec.z);
     }
-    
 }

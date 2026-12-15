@@ -190,6 +190,126 @@ public class VS2Helper {
         }
     }
 
+    /**
+     * Full collision frame for a VS2 ship, including the ship handle and uniform scale factor so
+     * {@link net.memezforbeanz.gravityapi.collision.CapsuleCollider} can test spheres directly in
+     * shipyard space without a hard dependency on Valkyrien Skies.
+     */
+    public record ShipCollisionFrame(
+            Object ship,
+            long shipId,
+            Object worldToShip,
+            Object shipToWorld,
+            double worldToShipScale
+    ) implements net.memezforbeanz.gravityapi.collision.FrameTransform {
+        @Override
+        public net.memezforbeanz.gravityapi.collision.Vec3d worldToLocalPoint(
+                net.memezforbeanz.gravityapi.collision.Vec3d worldPoint
+        ) {
+            Vec3 local = transformPosition(worldToShip, new Vec3(worldPoint.x(), worldPoint.y(), worldPoint.z()));
+            return local != null
+                    ? new net.memezforbeanz.gravityapi.collision.Vec3d(local.x, local.y, local.z)
+                    : worldPoint;
+        }
+
+        @Override
+        public net.memezforbeanz.gravityapi.collision.Vec3d localToWorldDirection(
+                net.memezforbeanz.gravityapi.collision.Vec3d localDirection
+        ) {
+            Vec3 world = transformDirection(shipToWorld, new Vec3(localDirection.x(), localDirection.y(), localDirection.z()));
+            if (world == null) {
+                return localDirection;
+            }
+            return new net.memezforbeanz.gravityapi.collision.Vec3d(world.x, world.y, world.z).normalize();
+        }
+
+        @Override
+        public double worldToLocalScale() {
+            return worldToShipScale;
+        }
+
+        @Override
+        public Object owner() {
+            return ship;
+        }
+
+        @Nullable
+        public AABB worldBoxToShipBox(AABB worldBox) {
+            double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
+            double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
+            for (int i = 0; i < 8; i++) {
+                Vec3 corner = new Vec3(
+                        (i & 1) == 0 ? worldBox.minX : worldBox.maxX,
+                        (i & 2) == 0 ? worldBox.minY : worldBox.maxY,
+                        (i & 4) == 0 ? worldBox.minZ : worldBox.maxZ);
+                Vec3 local = transformPosition(worldToShip, corner);
+                if (local == null) {
+                    return null;
+                }
+                minX = Math.min(minX, local.x);
+                minY = Math.min(minY, local.y);
+                minZ = Math.min(minZ, local.z);
+                maxX = Math.max(maxX, local.x);
+                maxY = Math.max(maxY, local.y);
+                maxZ = Math.max(maxZ, local.z);
+            }
+            return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
+        }
+    }
+
+    /** Uniform ship-to-world scale of a VS2 ship (1.0 for ordinary ships). */
+    public static double getShipScale(@Nullable Object ship) {
+        if (ship == null) {
+            return 1.0;
+        }
+        try {
+            Object transform = cachedMethod(ship.getClass(), "getTransform").invoke(ship);
+            if (transform == null) {
+                return 1.0;
+            }
+            Object scaling = cachedMethod(transform.getClass(), "getShipToWorldScaling").invoke(transform);
+            if (scaling == null) {
+                return 1.0;
+            }
+            double sx = Math.abs((Double) cachedMethod(scaling.getClass(), "x").invoke(scaling));
+            double sy = Math.abs((Double) cachedMethod(scaling.getClass(), "y").invoke(scaling));
+            double sz = Math.abs((Double) cachedMethod(scaling.getClass(), "z").invoke(scaling));
+            double avg = (sx + sy + sz) / 3.0;
+            return avg > 1.0E-5 ? avg : 1.0;
+        } catch (Exception e) {
+            return 1.0;
+        }
+    }
+
+    /** All ships whose world bounds intersect {@code worldBox}, wrapped as {@link ShipCollisionFrame}s. */
+    public static java.util.List<ShipCollisionFrame> shipCollisionFramesIntersecting(Level level, AABB worldBox) {
+        init();
+        java.util.List<ShipCollisionFrame> frames = new java.util.ArrayList<>();
+        if (getShipsIntersectingMethod == null) {
+            return frames;
+        }
+        try {
+            Object ships = getShipsIntersectingMethod.invoke(null, level, worldBox);
+            if (ships instanceof Iterable<?> iterable) {
+                for (Object ship : iterable) {
+                    if (ship == null) {
+                        continue;
+                    }
+                    Object worldToShip = getWorldToShipMatrixFromShip(ship);
+                    Object shipToWorld = getShipToWorldMatrixFromShip(ship);
+                    if (worldToShip != null && shipToWorld != null) {
+                        long shipId = (Long) cachedMethod(ship.getClass(), "getId").invoke(ship);
+                        double scale = getShipScale(ship);
+                        frames.add(new ShipCollisionFrame(ship, shipId, worldToShip, shipToWorld, 1.0 / scale));
+                    }
+                }
+            }
+        } catch (Exception e) {
+            // No ships available
+        }
+        return frames;
+    }
+
     /** A ship's current frame, or null if its transform can't be read. */
     @Nullable
     public static ShipFrame frameOf(@Nullable Object ship) {
@@ -1135,17 +1255,25 @@ public class VS2Helper {
     // VS2's entity-dragging bookkeeping, resolved lazily
     private static Method getDraggingInformationMethod = null;
     private static Method setLastShipStoodOnMethod = null;
+    private static Method setIgnoreNextGroundStandMethod = null;
     private static boolean draggingInitAttempted = false;
 
     /**
      * Keep VS2 dragging an entity standing on a ship. VS2 only drags entities whose
      * {@code lastShipStoodOn} was refreshed recently, and refreshes it in its collision code, which
-     * ship-gravity entities skip.
+     * capsule-collided entities skip.
      *
      * @return true if the entity is on a ship and the dragging info was updated
      */
     public static boolean markStandingOnShip(Entity entity) {
-        Object ship = getShipEntityIsOn(entity);
+        return markStandingOnShip(entity, getShipEntityIsOn(entity));
+    }
+
+    /**
+     * Report the exact ship handle returned by {@link net.memezforbeanz.gravityapi.collision.CapsuleCollider}
+     * to VS2's entity dragger so VS2 carries, interpolates, and exempts the entity cleanly.
+     */
+    public static boolean markStandingOnShip(Entity entity, @Nullable Object ship) {
         if (ship == null) {
             return false;
         }
@@ -1158,6 +1286,11 @@ public class VS2Helper {
                 Class<?> infoClass = Class.forName(
                         "org.valkyrienskies.mod.common.util.EntityDraggingInformation");
                 setLastShipStoodOnMethod = infoClass.getMethod("setLastShipStoodOn", Long.class);
+                try {
+                    setIgnoreNextGroundStandMethod = infoClass.getMethod("setIgnoreNextGroundStand", boolean.class);
+                } catch (NoSuchMethodException ignored) {
+                    setIgnoreNextGroundStandMethod = null;
+                }
                 LOGGER.info("[VS2Helper] Initialized VS2 entity-dragging integration");
             }
             if (getDraggingInformationMethod == null || setLastShipStoodOnMethod == null) {
@@ -1166,6 +1299,9 @@ public class VS2Helper {
             Long shipId = (Long) cachedMethod(ship.getClass(), "getId").invoke(ship);
             Object draggingInfo = getDraggingInformationMethod.invoke(entity);
             setLastShipStoodOnMethod.invoke(draggingInfo, shipId);
+            if (setIgnoreNextGroundStandMethod != null) {
+                setIgnoreNextGroundStandMethod.invoke(draggingInfo, true);
+            }
             return true;
         } catch (Exception e) {
             if (ShipCollisionDebug.shouldLog(entity)) {
@@ -1173,6 +1309,20 @@ public class VS2Helper {
             }
             return false;
         }
+    }
+
+    /** Transform a world position into a specific ship's shipyard coordinates. */
+    @Nullable
+    public static Vec3 worldToShipPositionOfShip(@Nullable Object ship, Vec3 worldPos) {
+        Object matrix = getWorldToShipMatrixFromShip(ship);
+        return matrix != null ? transformPosition(matrix, worldPos) : null;
+    }
+
+    /** Transform a shipyard position of a specific ship back into world coordinates. */
+    @Nullable
+    public static Vec3 shipToWorldPositionOfShip(@Nullable Object ship, Vec3 shipPos) {
+        Object matrix = getShipToWorldMatrixFromShip(ship);
+        return matrix != null ? transformPosition(matrix, shipPos) : null;
     }
 
     /** World-space ship up (ship +Y), or {@code null} off-ship. */
