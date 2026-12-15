@@ -13,8 +13,9 @@ import net.minecraft.world.phys.Vec3;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Client-to-server report of the local player's active continuous gravity frame and grounded state,
- * keeping server-side movement replay, look rays, and eye position aligned on tilted/spinning ships.
+ * Client-to-server report of the local player's gravity frame, so the server replays its movement
+ * and places its eyes and look ray in the frame the client moved in. Only a claim: the server
+ * checks it in {@link GravityCapabilityImpl#getAuthoritativeGravityDirection()}.
  */
 public final class SyncPlayerFramePacket {
     private final Vec3 gravityVector;
@@ -23,9 +24,8 @@ public final class SyncPlayerFramePacket {
     private final Long anchorShipId;
     @Nullable
     private final Vec3 anchorShipLocal;
-    private final boolean grounded;
 
-    public SyncPlayerFramePacket(GravityDirection direction, boolean grounded) {
+    public SyncPlayerFramePacket(GravityDirection direction) {
         this.gravityVector = direction.getVector();
         this.isCardinal = direction.isCardinal();
         if (direction.isShipAnchored()) {
@@ -35,7 +35,6 @@ public final class SyncPlayerFramePacket {
             this.anchorShipId = null;
             this.anchorShipLocal = null;
         }
-        this.grounded = grounded;
     }
 
     public SyncPlayerFramePacket(FriendlyByteBuf buf) {
@@ -48,7 +47,6 @@ public final class SyncPlayerFramePacket {
             this.anchorShipId = null;
             this.anchorShipLocal = null;
         }
-        this.grounded = buf.readBoolean();
     }
 
     public void encode(FriendlyByteBuf buf) {
@@ -63,7 +61,6 @@ public final class SyncPlayerFramePacket {
             buf.writeDouble(anchorShipLocal.y);
             buf.writeDouble(anchorShipLocal.z);
         }
-        buf.writeBoolean(grounded);
     }
 
     public static final class Handler {
@@ -93,7 +90,7 @@ public final class SyncPlayerFramePacket {
                         frame = anchored;
                     }
                 }
-                comp.getFrameState().recordClientFrame(frame, message.grounded, player.level().getGameTime());
+                comp.getFrameState().recordClientFrame(frame, player.level().getGameTime());
             });
             return true;
         }

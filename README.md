@@ -3,7 +3,12 @@
 A Forge 1.20.1 library mod that lets you change entity gravity direction — including
 arbitrary (non-cardinal) gravity on [Valkyrien Skies](https://valkyrienskies.org/) ships.
 
-credit : https://github.com/qouteall/GravityChanger/tree/1.20.4
+## Credits and license
+
+- Based on [GravityChanger](https://github.com/qouteall/GravityChanger/tree/1.20.4) (original by
+  Gaider10, fork by qouteall).
+
+VS Gravity is licensed under the [GNU GPL v3](LICENSE).
 
 ## Using as a dependency
 

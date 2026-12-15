@@ -2,6 +2,7 @@ package net.memezforbeanz.gravityapi.compat.vs2;
 
 import net.memezforbeanz.gravityapi.util.ShipIntersectionCache;
 import net.memezforbeanz.gravityapi.api.GravityChangerAPI;
+import net.memezforbeanz.gravityapi.collision.AffineFrame;
 import net.memezforbeanz.gravityapi.api.GravityDirection;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -11,6 +12,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
+import org.joml.Matrix4dc;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -190,101 +192,15 @@ public class VS2Helper {
         }
     }
 
+    private static boolean collisionFrameWarned = false;
+
     /**
-     * Full collision frame for a VS2 ship, including the ship handle and uniform scale factor so
-     * {@link net.memezforbeanz.gravityapi.collision.CapsuleCollider} can test spheres directly in
-     * shipyard space without a hard dependency on Valkyrien Skies.
+     * The collision frames of all ships whose world bounds intersect {@code worldBox}. Each ship's
+     * matrices are copied out here, once per call, so colliding against them needs no reflection.
      */
-    public record ShipCollisionFrame(
-            Object ship,
-            long shipId,
-            Object worldToShip,
-            Object shipToWorld,
-            double worldToShipScale
-    ) implements net.memezforbeanz.gravityapi.collision.FrameTransform {
-        @Override
-        public net.memezforbeanz.gravityapi.collision.Vec3d worldToLocalPoint(
-                net.memezforbeanz.gravityapi.collision.Vec3d worldPoint
-        ) {
-            Vec3 local = transformPosition(worldToShip, new Vec3(worldPoint.x(), worldPoint.y(), worldPoint.z()));
-            return local != null
-                    ? new net.memezforbeanz.gravityapi.collision.Vec3d(local.x, local.y, local.z)
-                    : worldPoint;
-        }
-
-        @Override
-        public net.memezforbeanz.gravityapi.collision.Vec3d localToWorldDirection(
-                net.memezforbeanz.gravityapi.collision.Vec3d localDirection
-        ) {
-            Vec3 world = transformDirection(shipToWorld, new Vec3(localDirection.x(), localDirection.y(), localDirection.z()));
-            if (world == null) {
-                return localDirection;
-            }
-            return new net.memezforbeanz.gravityapi.collision.Vec3d(world.x, world.y, world.z).normalize();
-        }
-
-        @Override
-        public double worldToLocalScale() {
-            return worldToShipScale;
-        }
-
-        @Override
-        public Object owner() {
-            return ship;
-        }
-
-        @Nullable
-        public AABB worldBoxToShipBox(AABB worldBox) {
-            double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
-            double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
-            for (int i = 0; i < 8; i++) {
-                Vec3 corner = new Vec3(
-                        (i & 1) == 0 ? worldBox.minX : worldBox.maxX,
-                        (i & 2) == 0 ? worldBox.minY : worldBox.maxY,
-                        (i & 4) == 0 ? worldBox.minZ : worldBox.maxZ);
-                Vec3 local = transformPosition(worldToShip, corner);
-                if (local == null) {
-                    return null;
-                }
-                minX = Math.min(minX, local.x);
-                minY = Math.min(minY, local.y);
-                minZ = Math.min(minZ, local.z);
-                maxX = Math.max(maxX, local.x);
-                maxY = Math.max(maxY, local.y);
-                maxZ = Math.max(maxZ, local.z);
-            }
-            return new AABB(minX, minY, minZ, maxX, maxY, maxZ);
-        }
-    }
-
-    /** Uniform ship-to-world scale of a VS2 ship (1.0 for ordinary ships). */
-    public static double getShipScale(@Nullable Object ship) {
-        if (ship == null) {
-            return 1.0;
-        }
-        try {
-            Object transform = cachedMethod(ship.getClass(), "getTransform").invoke(ship);
-            if (transform == null) {
-                return 1.0;
-            }
-            Object scaling = cachedMethod(transform.getClass(), "getShipToWorldScaling").invoke(transform);
-            if (scaling == null) {
-                return 1.0;
-            }
-            double sx = Math.abs((Double) cachedMethod(scaling.getClass(), "x").invoke(scaling));
-            double sy = Math.abs((Double) cachedMethod(scaling.getClass(), "y").invoke(scaling));
-            double sz = Math.abs((Double) cachedMethod(scaling.getClass(), "z").invoke(scaling));
-            double avg = (sx + sy + sz) / 3.0;
-            return avg > 1.0E-5 ? avg : 1.0;
-        } catch (Exception e) {
-            return 1.0;
-        }
-    }
-
-    /** All ships whose world bounds intersect {@code worldBox}, wrapped as {@link ShipCollisionFrame}s. */
-    public static java.util.List<ShipCollisionFrame> shipCollisionFramesIntersecting(Level level, AABB worldBox) {
+    public static java.util.List<AffineFrame> collisionFramesIntersecting(Level level, AABB worldBox) {
         init();
-        java.util.List<ShipCollisionFrame> frames = new java.util.ArrayList<>();
+        java.util.List<AffineFrame> frames = new java.util.ArrayList<>();
         if (getShipsIntersectingMethod == null) {
             return frames;
         }
@@ -292,22 +208,45 @@ public class VS2Helper {
             Object ships = getShipsIntersectingMethod.invoke(null, level, worldBox);
             if (ships instanceof Iterable<?> iterable) {
                 for (Object ship : iterable) {
-                    if (ship == null) {
-                        continue;
-                    }
-                    Object worldToShip = getWorldToShipMatrixFromShip(ship);
-                    Object shipToWorld = getShipToWorldMatrixFromShip(ship);
-                    if (worldToShip != null && shipToWorld != null) {
-                        long shipId = (Long) cachedMethod(ship.getClass(), "getId").invoke(ship);
-                        double scale = getShipScale(ship);
-                        frames.add(new ShipCollisionFrame(ship, shipId, worldToShip, shipToWorld, 1.0 / scale));
+                    AffineFrame frame = collisionFrameOf(ship);
+                    if (frame != null) {
+                        frames.add(frame);
+                    } else if (ship != null) {
+                        warnCollisionFrame("ship " + safeShipId(ship) + " has no readable transform", null);
                     }
                 }
             }
         } catch (Exception e) {
-            // No ships available
+            warnCollisionFrame("the ship lookup failed", e);
         }
         return frames;
+    }
+
+    @Nullable
+    private static AffineFrame collisionFrameOf(@Nullable Object ship) {
+        if (getWorldToShipMatrixFromShip(ship) instanceof Matrix4dc worldToShip
+                && getShipToWorldMatrixFromShip(ship) instanceof Matrix4dc shipToWorld) {
+            return AffineFrame.of(rows(worldToShip), rows(shipToWorld), ship);
+        }
+        return null;
+    }
+
+    /** A JOML matrix's upper three rows, row-major (JOML names its elements m[column][row]). */
+    private static double[] rows(Matrix4dc m) {
+        return new double[] {
+                m.m00(), m.m10(), m.m20(), m.m30(),
+                m.m01(), m.m11(), m.m21(), m.m31(),
+                m.m02(), m.m12(), m.m22(), m.m32(),
+        };
+    }
+
+    /** Entities fall through a ship whose frame can't be read, so say why (once, not every tick). */
+    private static void warnCollisionFrame(String reason, @Nullable Exception e) {
+        if (!collisionFrameWarned) {
+            collisionFrameWarned = true;
+            LOGGER.error("[VS2Helper] Entities under custom gravity will not collide with some ships: {} (logged once)",
+                    reason, e);
+        }
     }
 
     /** A ship's current frame, or null if its transform can't be read. */
@@ -1023,6 +962,15 @@ public class VS2Helper {
     private static Vec3 transform(Object matrix, Vec3 vec, String methodName) {
         if (matrix == null) {
             return null;
+        }
+        if (matrix instanceof Matrix4dc m) {
+            org.joml.Vector3d v = new org.joml.Vector3d(vec.x, vec.y, vec.z);
+            if ("transformPosition".equals(methodName)) {
+                m.transformPosition(v);
+            } else {
+                m.transformDirection(v);
+            }
+            return new Vec3(v.x, v.y, v.z);
         }
         try {
             Class<?> vector3dClass = vector3dClass();

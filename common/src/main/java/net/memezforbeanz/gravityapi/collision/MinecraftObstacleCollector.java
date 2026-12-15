@@ -1,5 +1,6 @@
 package net.memezforbeanz.gravityapi.collision;
 
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -11,19 +12,28 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Bridges Minecraft's {@link Level} and optional Valkyrien Skies ships into unified
  * {@link CollisionObstacle} lists for {@link CapsuleCollider}.
  */
 public final class MinecraftObstacleCollector {
-    private static final long MAX_DIRECT_QUERY_CELLS = 4096L;
-    private static final double MAX_SPHERE_LOCAL_RADIUS = 12.0;
+    private static final Logger LOGGER = LoggerFactory.getLogger(MinecraftObstacleCollector.class);
+
+    /** Above this many cells, a ship is searched along the capsule's path instead of in one box. */
+    private static final long SINGLE_BOX_CELLS = 8192L;
+    /** Non-air cells one entity may look up on one ship per move; reaching it is logged. */
+    private static final int MAX_SHIP_CELLS = 1 << 18;
+    private static boolean cellBudgetWarned = false;
 
     private static final int[][] FACE_OFFSETS = {
             {-1, 0, 0}, {1, 0, 0},
@@ -90,17 +100,14 @@ public final class MinecraftObstacleCollector {
         collectBlocksInBox(level, worldQuery, null, context, obstacles);
 
         if (VS2Integration.isVS2Loaded()) {
-            List<VS2Helper.ShipCollisionFrame> ships = VS2Helper.shipCollisionFramesIntersecting(level, worldQuery);
-            for (VS2Helper.ShipCollisionFrame shipFrame : ships) {
-                AABB shipQuery = shipFrame.worldBoxToShipBox(worldQuery);
-                if (shipQuery == null) {
-                    continue;
-                }
-                long cells = boxCellCount(shipQuery);
-                if (cells <= MAX_DIRECT_QUERY_CELLS) {
-                    collectBlocksInBox(level, shipQuery, shipFrame, CollisionContext.empty(), obstacles);
+            for (AffineFrame ship : VS2Helper.collisionFramesIntersecting(level, worldQuery)) {
+                AABB shipQuery = toMcBox(ship.worldToLocalBox(swept));
+                if (boxCellCount(shipQuery) <= SINGLE_BOX_CELLS) {
+                    collectBlocksInBox(level, shipQuery, ship, CollisionContext.empty(), obstacles);
                 } else {
-                    collectShipBlocksAroundCapsule(level, startD, moveD, upD, radius, effHeight, shipFrame, obstacles);
+                    collectShipBlocksAlongPath(level, SweptCapsuleQuery.localBoxes(
+                            startD, moveD, upD, radius, effHeight, stepHeight * bodyScale, margin, ship
+                    ), ship, obstacles);
                 }
             }
         }
@@ -133,6 +140,39 @@ public final class MinecraftObstacleCollector {
         return CapsuleCollider.fits(toVec3d(feetPos), toVec3d(up), width, height, obstacles);
     }
 
+    /** Pose-fit test against world blocks only, the blocks vanilla's server movement checks look at. */
+    public static boolean fitsInWorld(Entity entity, Vec3 feetPos, Vec3 up, double width, double height) {
+        return CapsuleCollider.fits(toVec3d(feetPos), toVec3d(up), width, height,
+                worldObstaclesAt(entity, feetPos, up, width, height));
+    }
+
+    /**
+     * Capsule version of the server's {@code isPlayerCollidingWithAnythingNew}: whether standing at
+     * {@code to} overlaps a world block or solid entity that standing at {@code from} didn't. The
+     * vanilla check uses the bounding box, which here is the loose envelope of a tilted capsule and
+     * reaches into blocks the capsule never touches.
+     */
+    public static boolean collidesWithAnythingNew(Entity entity, Vec3 from, Vec3 to, Vec3 up) {
+        double width = entity.getBbWidth();
+        double height = entity.getBbHeight();
+        List<CollisionObstacle> obstacles = worldObstaclesAt(entity, to, up, width, height);
+        for (VoxelShape shape : entity.level().getEntityCollisions(entity, makeCapsuleEnvelope(to, up, width, height))) {
+            for (AABB part : shape.toAabbs()) {
+                obstacles.add(CollisionObstacle.worldSolid(toBox3d(part)));
+            }
+        }
+        return CapsuleCollider.overlapsAnythingNew(toVec3d(from), toVec3d(to), toVec3d(up), width, height, obstacles);
+    }
+
+    private static List<CollisionObstacle> worldObstaclesAt(
+            Entity entity, Vec3 feetPos, Vec3 up, double width, double height
+    ) {
+        List<CollisionObstacle> obstacles = new ArrayList<>();
+        collectBlocksInBox(entity.level(), makeCapsuleEnvelope(feetPos, up, width, height), null,
+                CollisionContext.of(entity), obstacles);
+        return obstacles;
+    }
+
     /**
      * Check whether solid ground (world terrain, VS2 ships, or solid entities) supports the
      * entity within {@code probeDepth} below {@code feetPos} along {@code -up}. Used for sneak
@@ -163,17 +203,16 @@ public final class MinecraftObstacleCollector {
                 eye.x + eyeRadius, eye.y + eyeRadius, eye.z + eyeRadius
         );
         Level level = entity.level();
-        if (anySuffocatingInBox(level, eyeQuery, toVec3d(eye), eyeRadius, null)) {
+        if (anySuffocatingInBox(level, eyeQuery, toVec3d(eye), eyeRadius)) {
             return true;
         }
         if (VS2Integration.isVS2Loaded()) {
-            for (VS2Helper.ShipCollisionFrame ship : VS2Helper.shipCollisionFramesIntersecting(level, eyeQuery)) {
-                AABB shipBox = ship.worldBoxToShipBox(eyeQuery);
-                if (shipBox != null && boxCellCount(shipBox) <= 256) {
-                    Vec3d localEye = ship.worldToLocalPoint(toVec3d(eye));
-                    if (anySuffocatingInBox(level, shipBox, localEye, eyeRadius * ship.worldToLocalScale(), ship)) {
-                        return true;
-                    }
+            for (AffineFrame ship : VS2Helper.collisionFramesIntersecting(level, eyeQuery)) {
+                AABB shipBox = toMcBox(ship.worldToLocalBox(toBox3d(eyeQuery)));
+                Vec3d localEye = ship.worldToLocalPoint(toVec3d(eye));
+                if (boxCellCount(shipBox) <= MAX_SHIP_CELLS
+                        && anySuffocatingInBox(level, shipBox, localEye, eyeRadius * ship.worldToLocalScale())) {
+                    return true;
                 }
             }
         }
@@ -218,7 +257,7 @@ public final class MinecraftObstacleCollector {
     }
 
     private static boolean anySuffocatingInBox(
-            Level level, AABB box, Vec3d center, double radius, @Nullable FrameTransform transform
+            Level level, AABB box, Vec3d center, double radius
     ) {
         int minX = Mth.floor(box.minX);
         int minY = Math.max(level.getMinBuildHeight(), Mth.floor(box.minY));
@@ -280,57 +319,96 @@ public final class MinecraftObstacleCollector {
             for (int y = minY; y <= maxY; y++) {
                 for (int z = minZ; z <= maxZ; z++) {
                     pos.set(x, y, z);
-                    if (!level.hasChunkAt(pos)) {
-                        continue;
-                    }
-                    BlockState state = level.getBlockState(pos);
-                    if (state.isAir()) {
-                        continue;
-                    }
-                    VoxelShape shape = state.getCollisionShape(level, pos, context);
-                    if (shape.isEmpty()) {
-                        continue;
-                    }
-                    int exposedMask = computeExposedMask(level, pos, neighborPos, state);
-                    for (AABB part : shape.toAabbs()) {
-                        Box3d box = new Box3d(
-                                part.minX + x, part.minY + y, part.minZ + z,
-                                part.maxX + x, part.maxY + y, part.maxZ + z
-                        );
-                        out.add(new CollisionObstacle(box, transform, exposedMask));
+                    if (level.hasChunkAt(pos)) {
+                        addBlock(level, pos, neighborPos, transform, context, out);
                     }
                 }
             }
         }
     }
 
-    private static void collectShipBlocksAroundCapsule(
+    private static void addBlock(
             Level level,
-            Vec3d start,
-            Vec3d movement,
-            Vec3d up,
-            double radius,
-            double effHeight,
-            VS2Helper.ShipCollisionFrame shipFrame,
+            BlockPos pos,
+            BlockPos.MutableBlockPos neighborPos,
+            @Nullable FrameTransform transform,
+            CollisionContext context,
             List<CollisionObstacle> out
     ) {
-        double localRadius = Math.min(MAX_SPHERE_LOCAL_RADIUS, radius * shipFrame.worldToLocalScale() + 1.0);
-        double[] offsets = CapsuleGeometry.sphereOffsets(effHeight, radius);
-        Vec3d end = start.add(movement);
-        for (double offset : offsets) {
-            Vec3d c0 = shipFrame.worldToLocalPoint(start.add(up.scale(offset)));
-            Vec3d c1 = shipFrame.worldToLocalPoint(end.add(up.scale(offset)));
-            AABB subBox = new AABB(
-                    Math.min(c0.x(), c1.x()) - localRadius,
-                    Math.min(c0.y(), c1.y()) - localRadius,
-                    Math.min(c0.z(), c1.z()) - localRadius,
-                    Math.max(c0.x(), c1.x()) + localRadius,
-                    Math.max(c0.y(), c1.y()) + localRadius,
-                    Math.max(c0.z(), c1.z()) + localRadius
+        BlockState state = level.getBlockState(pos);
+        if (state.isAir()) {
+            return;
+        }
+        VoxelShape shape = state.getCollisionShape(level, pos, context);
+        if (shape.isEmpty()) {
+            return;
+        }
+        int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+        int exposedMask = computeExposedMask(level, pos, neighborPos, state);
+        for (AABB part : shape.toAabbs()) {
+            Box3d box = new Box3d(
+                    part.minX + x, part.minY + y, part.minZ + z,
+                    part.maxX + x, part.maxY + y, part.maxZ + z
             );
-            if (boxCellCount(subBox) <= MAX_DIRECT_QUERY_CELLS) {
-                collectBlocksInBox(level, subBox, shipFrame, CollisionContext.empty(), out);
+            out.add(new CollisionObstacle(box, transform, exposedMask));
+        }
+    }
+
+    /**
+     * Collect a ship's blocks from overlapping boxes, each block once. Works chunk section by
+     * section: most of a small-scale ship's surroundings are empty sections, skipped whole.
+     */
+    private static void collectShipBlocksAlongPath(
+            Level level,
+            List<Box3d> boxes,
+            FrameTransform transform,
+            List<CollisionObstacle> out
+    ) {
+        LongOpenHashSet seen = new LongOpenHashSet();
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        BlockPos.MutableBlockPos neighborPos = new BlockPos.MutableBlockPos();
+        for (Box3d box : boxes) {
+            int minX = Mth.floor(box.minX()), maxX = Mth.floor(box.maxX());
+            int minY = Math.max(level.getMinBuildHeight(), Mth.floor(box.minY()));
+            int maxY = Math.min(level.getMaxBuildHeight() - 1, Mth.floor(box.maxY()));
+            int minZ = Mth.floor(box.minZ()), maxZ = Mth.floor(box.maxZ());
+            for (int cx = minX >> 4; cx <= maxX >> 4; cx++) {
+                for (int cz = minZ >> 4; cz <= maxZ >> 4; cz++) {
+                    if (!level.hasChunk(cx, cz)) {
+                        continue;
+                    }
+                    ChunkAccess chunk = level.getChunk(cx, cz);
+                    for (int cy = minY >> 4; cy <= maxY >> 4; cy++) {
+                        LevelChunkSection section = chunk.getSection(chunk.getSectionIndexFromSectionY(cy));
+                        if (section.hasOnlyAir()) {
+                            continue;
+                        }
+                        for (int x = Math.max(minX, cx << 4); x <= Math.min(maxX, (cx << 4) + 15); x++) {
+                            for (int y = Math.max(minY, cy << 4); y <= Math.min(maxY, (cy << 4) + 15); y++) {
+                                for (int z = Math.max(minZ, cz << 4); z <= Math.min(maxZ, (cz << 4) + 15); z++) {
+                                    if (!seen.add(BlockPos.asLong(x, y, z))) {
+                                        continue;
+                                    }
+                                    if (seen.size() > MAX_SHIP_CELLS) {
+                                        warnCellBudget(transform);
+                                        return;
+                                    }
+                                    pos.set(x, y, z);
+                                    addBlock(level, pos, neighborPos, transform, CollisionContext.empty(), out);
+                                }
+                            }
+                        }
+                    }
+                }
             }
+        }
+    }
+
+    private static void warnCellBudget(FrameTransform transform) {
+        if (!cellBudgetWarned) {
+            cellBudgetWarned = true;
+            LOGGER.warn("[Capsule] An entity's move covers over {} blocks of a ship at 1/{} scale; collision with it "
+                    + "stops at the blocks nearest the entity (logged once)", MAX_SHIP_CELLS, transform.worldToLocalScale());
         }
     }
 

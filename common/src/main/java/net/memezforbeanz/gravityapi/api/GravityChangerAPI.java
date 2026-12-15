@@ -78,8 +78,8 @@ public abstract class GravityChangerAPI {
     }
 
     /**
-     * Authoritative gravity direction for server-side player movement replay and look rays
-     * (prefers the controlling client's recent synced frame when present).
+     * The frame to place an entity's eyes and look ray in: on the server, the one a player's client
+     * reported if plausible; otherwise the current direction.
      */
     public static GravityDirection getAuthoritativeGravityDirection(Entity entity) {
         GravityCapabilityImpl comp = getGravityComponentEarly(entity);
@@ -266,7 +266,7 @@ public abstract class GravityChangerAPI {
      * Returns eye position offset from feet position for the given entity
      */
     public static Vec3 getEyeOffset(Entity entity) {
-        GravityDirection gravDir = getGravityDirectionVec(entity);
+        GravityDirection gravDir = getAuthoritativeGravityDirection(entity);
         return RotationUtil.vecPlayerToWorld(new Vec3(0, (double) entity.getEyeHeight(), 0), gravDir);
     }
     

@@ -324,7 +324,7 @@ public abstract class EntityMixin implements ShipIntersectionCache {
     private void inject_getRotationVector(CallbackInfoReturnable<Vec3> cir) {
         Entity self = (Entity) (Object) this;
         if (net.memezforbeanz.gravityapi.placement.PlacementFrame.inputs(self) != null) return;
-        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
+        GravityDirection gravityDirection = GravityChangerAPI.getAuthoritativeGravityDirection(self);
         Vec3 view = cir.getReturnValue();
         // A free fall's tilt turns the view; the crosshair follows it (world = playerToWorld(tilt * v))
         org.joml.Quaternionf tilt = self instanceof Player ? GravityChangerAPI.getVisualTilt(self, 1.0f) : null;
@@ -384,7 +384,7 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         cancellable = true
     )
     private void inject_getEyePos(CallbackInfoReturnable<Vec3> cir) {
-        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
+        GravityDirection gravityDirection = GravityChangerAPI.getAuthoritativeGravityDirection((Entity) (Object) this);
         if (gravityDirection.equals(GravityDirection.DOWN)) return;
 
         cir.setReturnValue(RotationUtil.vecPlayerToWorld(new Vec3(0.0D, this.eyeHeight, 0.0D), gravityDirection).add(this.position));
@@ -396,7 +396,7 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         cancellable = true
     )
     private void inject_getCameraPosVec(float tickDelta, CallbackInfoReturnable<Vec3> cir) {
-        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
+        GravityDirection gravityDirection = GravityChangerAPI.getAuthoritativeGravityDirection((Entity) (Object) this);
         if (gravityDirection.equals(GravityDirection.DOWN)) return;
 
         Vec3 vec3d = RotationUtil.vecPlayerToWorld(new Vec3(0.0D, this.eyeHeight, 0.0D), gravityDirection);

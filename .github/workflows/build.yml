@@ -21,3 +21,8 @@ jobs:
 
       - name: Run unit tests and build all loaders
         run: ./gradlew :common:test build --stacktrace
+
+      # Boots a real Forge server, so this also proves the mixins apply
+      - name: Run in-game tests
+        timeout-minutes: 6
+        run: ./gradlew :forge:runGameTest -PwithoutVS2

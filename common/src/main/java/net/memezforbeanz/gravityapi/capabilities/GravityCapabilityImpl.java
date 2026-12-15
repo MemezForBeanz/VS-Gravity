@@ -115,11 +115,20 @@ public class GravityCapabilityImpl implements IGravityCapability {
      * (vanilla AABB fast path).
      */
     public boolean isVanillaDown() {
+        return replayFrame != null ? isPlainDown(replayFrame) : isOwnFrameVanillaDown();
+    }
+
+    private static boolean isPlainDown(GravityDirection direction) {
+        return direction.equals(GravityDirection.DOWN) && !direction.isShipAnchored();
+    }
+
+    /** {@link #isVanillaDown()} by this side's own gravity state, whatever frame is being replayed. */
+    private boolean isOwnFrameVanillaDown() {
         if (inGravityGeneratorField || isCameraOnlyGravity) {
             return false;
         }
         if (arbitraryGravityDirection != null) {
-            return arbitraryGravityDirection.equals(GravityDirection.DOWN) && !arbitraryGravityDirection.isShipAnchored();
+            return isPlainDown(arbitraryGravityDirection);
         }
         return currGravityDirection == Direction.DOWN;
     }
@@ -144,18 +153,94 @@ public class GravityCapabilityImpl implements IGravityCapability {
         return !isVanillaDown();
     }
 
+    /** While set, every gravity query on this entity answers with this frame. */
+    @Nullable
+    private GravityDirection replayFrame = null;
+
+    // The client's reported frame after checking, resolved once per tick
+    @Nullable
+    private GravityDirection acceptedClientFrame = null;
+    @Nullable
+    private GravityDirection acceptedClientFrameSource = null;
+    private long acceptedClientFrameGameTime = Long.MIN_VALUE;
+
+    /** How long after leaving altered gravity the server still accepts a client frame that isn't DOWN. */
+    private static final int CLIENT_FRAME_GRACE_TICKS = 40;
+
     /**
-     * Authoritative gravity direction for server-side player movement replay and look queries:
-     * prefers the controlling client's recent frame report when valid, falling back to server state.
+     * On the server, the frame a player's client is moving in: its recent report where that is
+     * plausible, else the server's own state. Elsewhere, the current direction.
      */
     public GravityDirection getAuthoritativeGravityDirection() {
+        if (replayFrame != null) {
+            return replayFrame;
+        }
         if (entity != null && !entity.level().isClientSide() && entity instanceof Player) {
-            GravityDirection reported = frameState.getActiveClientFrame(entity.level().getGameTime());
-            if (reported != null) {
-                return reported;
+            GravityDirection accepted = resolveClientFrame();
+            if (accepted != null) {
+                return accepted;
             }
         }
         return getCurrentGravityDirection();
+    }
+
+    @Nullable
+    private GravityDirection resolveClientFrame() {
+        long now = entity.level().getGameTime();
+        GravityDirection reported = frameState.getClientFrame(now);
+        if (reported == null) {
+            return null;
+        }
+        if (reported != acceptedClientFrameSource || now != acceptedClientFrameGameTime) {
+            acceptedClientFrameSource = reported;
+            acceptedClientFrameGameTime = now;
+            acceptedClientFrame = isClientFramePlausible(reported, now)
+                    // The ship has turned since the report
+                    ? (reported.isShipAnchored() ? ShipFrameTracker.resolveAnchored(reported) : reported)
+                    : null;
+        }
+        return acceptedClientFrame;
+    }
+
+    /** A client may only claim altered gravity where the server knows of some: near it, or just after it. */
+    private boolean isClientFramePlausible(GravityDirection reported, long now) {
+        if (isPlainDown(reported) || !isOwnFrameVanillaDown() || clientReportedPlating != null) {
+            return true;
+        }
+        long sinceFlip = now - lastGravityChangeGameTime;
+        return (sinceFlip >= 0 && sinceFlip < CLIENT_FRAME_GRACE_TICKS)
+                || net.memezforbeanz.gravityapi.api.GravityFields.fieldAcceleration(entity.level(), entity.position()) != null;
+    }
+
+    /**
+     * Server: handle a movement packet entirely in the frame the client moved in. Until
+     * {@link #endMovementReplay()}, converting the movement, colliding it, converting it back and
+     * the checks on the result all use this one frame; mixing it with the server's own would turn
+     * the movement by the difference.
+     */
+    public void beginMovementReplay() {
+        endMovementReplay();
+        GravityDirection frame = getAuthoritativeGravityDirection();
+        if (frame != getCurrentGravityDirection() && canChangeGravity()) {
+            replayFrame = frame;
+            entity.setBoundingBox(((EntityAccessor) entity).gc_makeBoundingBox());
+        }
+    }
+
+    public void endMovementReplay() {
+        if (replayFrame != null) {
+            replayFrame = null;
+            entity.setBoundingBox(((EntityAccessor) entity).gc_makeBoundingBox());
+        }
+    }
+
+    /**
+     * Server: whether "moved wrongly" must not apply to this player, because the server's replay may
+     * differ from the client's move around gravity flips and under altered gravity.
+     */
+    public boolean shouldRelaxMoveValidation() {
+        long sinceFlip = entity.level().getGameTime() - lastGravityChangeGameTime;
+        return !isOwnFrameVanillaDown() || !isVanillaDown() || (sinceFlip >= 0 && sinceFlip < 20);
     }
 
     /**
@@ -163,6 +248,9 @@ public class GravityCapabilityImpl implements IGravityCapability {
      * Retained for downstream API compatibility.
      */
     public boolean isArbitraryGravity() {
+        if (replayFrame != null) {
+            return !replayFrame.isCardinal() || replayFrame.isShipAnchored();
+        }
         if (inGravityGeneratorField) {
             return true;
         }
@@ -186,6 +274,9 @@ public class GravityCapabilityImpl implements IGravityCapability {
      * touching a hull get pushed away from it.
      */
     public boolean isShipGravityPhysics() {
+        if (replayFrame != null) {
+            return !replayFrame.isCardinal() || replayFrame.isShipAnchored();
+        }
         // A cardinal arbitrary direction (a planet field off-ship) uses the classic cardinal
         // physics, not the ship pipeline
         return inGravityGeneratorField || isCameraOnlyGravity
@@ -318,6 +409,8 @@ public class GravityCapabilityImpl implements IGravityCapability {
     
     @Override
     public void tick() {
+        // Only an exception thrown mid-packet leaves a replay open
+        endMovementReplay();
         if (!canChangeGravity()) {
             return;
         }
@@ -349,9 +442,8 @@ public class GravityCapabilityImpl implements IGravityCapability {
 
         if (entity.level().isClientSide() && GCUtil.isClientPlayer(entity)) {
             GravityDirection current = getCurrentGravityDirection();
-            boolean grounded = capsuleActive ? frameState.isCapsuleGrounded() : entity.onGround();
-            if (frameState.shouldSendClientFrame(current, grounded, entity.level().getGameTime())) {
-                GravityNetwork.sendToServer(new SyncPlayerFramePacket(current, grounded));
+            if (frameState.shouldSendClientFrame(current, entity.level().getGameTime())) {
+                GravityNetwork.sendToServer(new SyncPlayerFramePacket(current));
             }
         }
 
@@ -1388,6 +1480,9 @@ public class GravityCapabilityImpl implements IGravityCapability {
     }
     
     public Direction getCurrGravityDirection() {
+        if (replayFrame != null && replayFrame.isCardinal()) {
+            return replayFrame.getNearestDirection();
+        }
         return currGravityDirection;
     }
     
@@ -1402,6 +1497,9 @@ public class GravityCapabilityImpl implements IGravityCapability {
     private GravityDirection lastFieldArbitrary = null;
 
     public GravityDirection getCurrentGravityDirection() {
+        if (replayFrame != null) {
+            return replayFrame;
+        }
         if (arbitraryGravityDirection != null) {
             if (inGravityGeneratorField) {
                 lastFieldArbitrary = arbitraryGravityDirection;

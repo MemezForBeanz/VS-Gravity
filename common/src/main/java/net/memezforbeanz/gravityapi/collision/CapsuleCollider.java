@@ -10,6 +10,8 @@ import org.jetbrains.annotations.Nullable;
  * Because spheres are invariant under rotation, world terrain and arbitrarily tilted/scaled
  * Valkyrien Skies ships resolve together in one unified obstacle list without axis-aligned
  * bounding box limitations.
+ * <p>
+ * Adapted for VS Gravity in December 2026 under GPL-3.0.
  */
 public final class CapsuleCollider {
     public static final double SKIN = 1.0E-4;
@@ -164,13 +166,15 @@ public final class CapsuleCollider {
 
         for (double offset : offsets) {
             Vec3d worldCenter = feetPos.add(up.scale(offset));
+            FrameTransform lastTransform = null;
+            Vec3d localCenter = worldCenter;
+            double scale = 1.0;
             for (CollisionObstacle obstacle : obstacles) {
-                Vec3d localCenter = obstacle.transform() != null
-                        ? obstacle.transform().worldToLocalPoint(worldCenter)
-                        : worldCenter;
-                double scale = obstacle.transform() != null
-                        ? obstacle.transform().worldToLocalScale()
-                        : 1.0;
+                if (obstacle.transform() != lastTransform) {
+                    lastTransform = obstacle.transform();
+                    localCenter = lastTransform != null ? lastTransform.worldToLocalPoint(worldCenter) : worldCenter;
+                    scale = lastTransform != null ? lastTransform.worldToLocalScale() : 1.0;
+                }
                 double scaledRadius = testRadius * scale;
                 Vec3d closest = obstacle.localBox().clampPoint(localCenter);
                 double distSq = localCenter.sub(closest).lengthSq();
@@ -180,6 +184,27 @@ public final class CapsuleCollider {
             }
         }
         return true;
+    }
+
+    /**
+     * Whether the capsule at {@code to} penetrates, beyond resting tolerance, an obstacle it did not
+     * already penetrate at {@code from}.
+     */
+    public static boolean overlapsAnythingNew(
+            Vec3d from,
+            Vec3d to,
+            Vec3d frameUp,
+            double width,
+            double height,
+            List<CollisionObstacle> obstacles
+    ) {
+        for (CollisionObstacle obstacle : obstacles) {
+            List<CollisionObstacle> single = List.of(obstacle);
+            if (!fits(to, frameUp, width, height, single) && fits(from, frameUp, width, height, single)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -283,13 +308,17 @@ public final class CapsuleCollider {
 
             for (double offset : offsets) {
                 Vec3d worldCenter = pos.add(up.scale(offset));
+                // Obstacles come grouped by ship: transform the sphere once per ship, not per box
+                FrameTransform transform = null;
+                Vec3d localCenter = worldCenter;
+                double scale = 1.0;
 
                 for (CollisionObstacle obstacle : obstacles) {
-                    FrameTransform transform = obstacle.transform();
-                    Vec3d localCenter = transform != null
-                            ? transform.worldToLocalPoint(worldCenter)
-                            : worldCenter;
-                    double scale = transform != null ? transform.worldToLocalScale() : 1.0;
+                    if (obstacle.transform() != transform) {
+                        transform = obstacle.transform();
+                        localCenter = transform != null ? transform.worldToLocalPoint(worldCenter) : worldCenter;
+                        scale = transform != null ? transform.worldToLocalScale() : 1.0;
+                    }
                     double scaledRadius = radius * scale;
 
                     Box3d box = obstacle.localBox();

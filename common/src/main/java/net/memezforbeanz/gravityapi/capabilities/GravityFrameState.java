@@ -37,17 +37,16 @@ public final class GravityFrameState {
     @Nullable
     private GravityDirection renderAttachDirection;
 
-    // Server-side: authoritative frame reported by the controlling local player
+    // Server-side: the gravity frame the controlling player's client last reported, unchecked (see
+    // GravityCapabilityImpl#getAuthoritativeGravityDirection)
     @Nullable
     private GravityDirection clientReportedFrame;
-    private boolean clientReportedGrounded;
     private long clientReportedGameTime = -1000L;
 
     // Client-side: throttling state for SyncPlayerFramePacket
     @Nullable
     private Vec3 lastSentVector;
     private long lastSentShipId = Long.MIN_VALUE;
-    private boolean lastSentGrounded;
     private long lastSentGameTime = -1000L;
 
     public void updateCollisionResult(
@@ -139,31 +138,21 @@ public final class GravityFrameState {
         return renderAttachDirection;
     }
 
-    public void recordClientFrame(GravityDirection frame, boolean grounded, long gameTime) {
+    public void recordClientFrame(GravityDirection frame, long gameTime) {
         this.clientReportedFrame = frame;
-        this.clientReportedGrounded = grounded;
         this.clientReportedGameTime = gameTime;
     }
 
+    /** The last frame the client reported, or null once it has gone unrefreshed too long. */
     @Nullable
-    public GravityDirection getActiveClientFrame(long currentGameTime) {
-        if (clientReportedFrame == null) {
-            return null;
-        }
-        if (currentGameTime - clientReportedGameTime > CLIENT_FRAME_TTL_TICKS) {
+    public GravityDirection getClientFrame(long currentGameTime) {
+        if (clientReportedFrame != null && currentGameTime - clientReportedGameTime > CLIENT_FRAME_TTL_TICKS) {
             clientReportedFrame = null;
-            return null;
         }
         return clientReportedFrame;
     }
 
-    public boolean isClientReportedGrounded(long currentGameTime) {
-        return clientReportedFrame != null
-                && currentGameTime - clientReportedGameTime <= CLIENT_FRAME_TTL_TICKS
-                && clientReportedGrounded;
-    }
-
-    public boolean shouldSendClientFrame(GravityDirection current, boolean grounded, long gameTime) {
+    public boolean shouldSendClientFrame(GravityDirection current, long gameTime) {
         Vec3 vec = current.getVector();
         long shipId = current.isShipAnchored() ? current.getAnchorShipId() : Long.MIN_VALUE;
         boolean isDown = current.equals(GravityDirection.DOWN) && shipId == Long.MIN_VALUE;
@@ -172,15 +161,13 @@ public final class GravityFrameState {
         }
         boolean changed = lastSentVector == null
                 || lastSentVector.dot(vec) < 0.9995
-                || lastSentShipId != shipId
-                || lastSentGrounded != grounded;
+                || lastSentShipId != shipId;
         boolean heartbeat = !isDown && (gameTime - lastSentGameTime >= 20L);
         if (!changed && !heartbeat) {
             return false;
         }
         lastSentVector = isDown ? null : vec;
         lastSentShipId = shipId;
-        lastSentGrounded = grounded;
         lastSentGameTime = gameTime;
         return true;
     }

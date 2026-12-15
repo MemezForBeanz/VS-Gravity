@@ -17,6 +17,16 @@ loom {
             property 'mixin.env.remapRefMap', 'true'
             property 'mixin.env.refMapRemappingFile', "${projectDir}/build/createSrgToMcp/output.srg"
         }
+        // ./gradlew :forge:runGameTest -PwithoutVS2: boots a server, runs the in-game tests and exits
+        // non-zero on failure
+        gameTest {
+            server()
+            forgeTemplate 'gameTestServer'
+            runDir 'run/gametest'
+            property 'forge.gameTestServer', 'true'
+            property 'forge.enableGameTest', 'true'
+            property 'forge.enabledGameTestNamespaces', mod_id
+        }
     }
 }
 
@@ -53,16 +63,18 @@ dependencies {
     compileOnly(annotationProcessor("io.github.llamalad7:mixinextras-common:0.5.5"))
     implementation(include("io.github.llamalad7:mixinextras-forge:0.5.5"))
 
-    // Valkyrien Skies: optional at runtime (the integration is reflection-guarded)
-    modImplementation("org.valkyrienskies:valkyrienskies-120-forge:$vs2_version") {
+    // Valkyrien Skies: optional at runtime (the integration is reflection-guarded). -PwithoutVS2 runs
+    // without it, as the in-game tests do: in dev, VS2's Kotlin libraries clash with KotlinForForge's
+    def withVS2 = !project.hasProperty('withoutVS2')
+    add(withVS2 ? 'modImplementation' : 'modCompileOnly', "org.valkyrienskies:valkyrienskies-120-forge:$vs2_version") {
         exclude group: "org.valkyrienskies.core"
         exclude group: "maven.modrinth", module: "spark"
     }
     ["api", "internal", "util"].each {
         compileOnly("org.valkyrienskies.core:$it:$vscore_version") { exclude group: "org.joml" }
-        forgeRuntimeLibrary("org.valkyrienskies.core:$it:$vscore_version") { exclude group: "org.joml" }
+        if (withVS2) forgeRuntimeLibrary("org.valkyrienskies.core:$it:$vscore_version") { exclude group: "org.joml" }
     }
-    modLocalRuntime "thedarkcolour:kotlinforforge:4.12.0"
+    if (withVS2) modLocalRuntime "thedarkcolour:kotlinforforge:4.12.0"
 
     // Ad Astra: compile-only for its public gravity events API (compat.planets.AdAstraCompat)
     modCompileOnly("maven.modrinth:ad-astra:$adastra_version") { transitive = false }
@@ -86,6 +98,8 @@ processResources {
 shadowJar {
     configurations = [project.configurations.shadowBundle]
     archiveClassifier = 'dev-shadow'
+    // Dev-only in-game tests
+    exclude '**/forge/gametest/**', 'data/gravityapi/structures/gametest_*'
 }
 
 remapJar {
