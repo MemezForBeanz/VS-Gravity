@@ -31,6 +31,16 @@ public class GravityCameraState {
         
         GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(entity);
 
+        // Riding a minecart: the riding frame already turns smoothly each tick; blend it within the tick, unfiltered
+        var gravity = GravityChangerAPI.getGravityComponentEarly(entity);
+        Quaternionf riding = gravity == null ? null : gravity.riderCameraRotation(partialTick(entity, timeMs));
+        if (riding != null) {
+            lastUpdateTime = timeMs;
+            lastSmoothedRotation = new Quaternionf(riding);
+            lastGravityDirection = gravityDirection;
+            return riding;
+        }
+
         if (timeMs == lastUpdateTime && lastSmoothedRotation != null) {
             return new Quaternionf(lastSmoothedRotation);
         }

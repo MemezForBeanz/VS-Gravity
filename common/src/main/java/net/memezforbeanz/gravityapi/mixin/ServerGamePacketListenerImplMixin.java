@@ -23,9 +23,9 @@ import net.minecraft.network.protocol.game.ServerboundMovePlayerPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.network.ServerGamePacketListenerImpl;
-import net.minecraft.world.entity.Entity;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 
 @Mixin(ServerGamePacketListenerImpl.class)
@@ -47,20 +47,12 @@ public abstract class ServerGamePacketListenerImplMixin {
         )
     )
     private void gravityapi$beginReplay(ServerboundMovePlayerPacket packet, CallbackInfo ci) {
-        GravityCapabilityImpl comp = GravityChangerAPI.getGravityComponentEarly(this.player);
-        if (comp != null) {
-            comp.beginMovementReplay();
-        }
         this.gravityapi$moveStart = this.player.position();
     }
 
     @Inject(method = "handleMovePlayer", at = @At("RETURN"))
     private void gravityapi$endReplay(ServerboundMovePlayerPacket packet, CallbackInfo ci) {
         this.gravityapi$moveStart = null;
-        GravityCapabilityImpl comp = GravityChangerAPI.getGravityComponentEarly(this.player);
-        if (comp != null) {
-            comp.endMovementReplay();
-        }
     }
 
     // Entity#move takes local movement and turns it back to world space: both in the replay's frame
@@ -72,7 +64,7 @@ public abstract class ServerGamePacketListenerImplMixin {
         )
     )
     private Vec3 modify_onPlayerMove_move_1(Vec3 vec3d) {
-        return gravityapi$toLocal(this.player, vec3d);
+        return net.memezforbeanz.gravityapi.util.VelocityFrames.inFieldFrame(this.player, vec3d);
     }
 
     /**
@@ -102,17 +94,17 @@ public abstract class ServerGamePacketListenerImplMixin {
         }
     }
 
-    // The vehicle turns the movement back to world space in its own frame, not the driver's
-    @ModifyArg(
+    @com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation(
         method = "handleMoveVehicle",
         at = @At(
             value = "INVOKE",
             target = "Lnet/minecraft/world/entity/Entity;move(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V"
-        ),
-        index = 1
+        )
     )
-    private Vec3 modify_onVehicleMove_move_0(Vec3 vec3d) {
-        return gravityapi$toLocal(this.player.getRootVehicle(), vec3d);
+    private void modify_onVehicleMove_move_0(Entity vehicle, net.minecraft.world.entity.MoverType type, Vec3 vec3d,
+            com.llamalad7.mixinextras.injector.wrapoperation.Operation<Void> original) {
+        // The vehicle's own frame (this used the rider's gravity)
+        original.call(vehicle, type, net.memezforbeanz.gravityapi.util.VelocityFrames.inFieldFrame(vehicle, vec3d));
     }
 
     /** {@link #gravityapi$capsuleCollidingWithAnythingNew} for vehicles, whose check compares before and after. */
@@ -147,12 +139,6 @@ public abstract class ServerGamePacketListenerImplMixin {
         }
         Vec3 below = gravityDirection.vecPlayerToWorld(new Vec3(x, y, z));
         return original.call(instance, below.x, below.y, below.z);
-    }
-
-    @Unique
-    private static Vec3 gravityapi$toLocal(Entity entity, Vec3 world) {
-        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(entity);
-        return gravityDirection.equals(GravityDirection.DOWN) ? world : gravityDirection.vecWorldToPlayer(world);
     }
 
     @Unique

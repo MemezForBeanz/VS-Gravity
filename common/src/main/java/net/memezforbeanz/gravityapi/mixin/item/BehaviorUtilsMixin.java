@@ -54,7 +54,8 @@ public class BehaviorUtilsMixin {
         Operation<Void> operation,
         @Local LivingEntity entity
     ) {
-        GravityChangerAPI.setWorldVelocity(entity, deltaMovement);
+        // The throw is world space; this set the thrower's velocity instead of the item's
+        operation.call(itemEntity, net.memezforbeanz.gravityapi.util.VelocityFrames.inFieldFrame(itemEntity, deltaMovement));
     }
     
 }

@@ -101,7 +101,11 @@ public abstract class GravityChangerAPI {
     }
 
     public static double getGravityStrength(Entity entity) {
-        return getGravityComponent(entity).getCurrGravityStrength();
+        double strength = getGravityComponent(entity).getCurrGravityStrength();
+        if (entity instanceof net.minecraft.world.entity.LivingEntity && !isPlanetGravitySuppressed(entity) && Atmosphere.isVacuum(entity)) {
+            strength *= net.memezforbeanz.gravityapi.atmosphere.AtmosphereCompat.livingGravity(entity);
+        }
+        return strength;
     }
     
     /**
@@ -160,7 +164,7 @@ public abstract class GravityChangerAPI {
 
     /**
      * Whether planet mods (Ad Astra, Cosmic Horizons) must not add their gravity: a strength
-     * override holds, or a projectile is inside a gravity field (which is its only gravity).
+     * override holds, or a projectile is inside a gravity field.
      */
     public static boolean isPlanetGravitySuppressed(Entity entity) {
         return isGravityStrengthOverridden(entity)
@@ -245,21 +249,16 @@ public abstract class GravityChangerAPI {
     }
     
     /**
-     * Returns the world relative velocity for the given entity
-     * Using minecraft's methods to get the velocity will return entity local velocity
+     * The entity's world-space velocity. {@code getDeltaMovement()} is world space too, except inside the
+     * entity's own tick (and Entity#move), where it is held in the gravity frame; this works in both.
      */
     public static Vec3 getWorldVelocity(Entity entity) {
-        GravityDirection gravDir = getGravityDirectionVec(entity);
-        return RotationUtil.vecPlayerToWorld(entity.getDeltaMovement(), gravDir);
+        return net.memezforbeanz.gravityapi.util.VelocityFrames.worldVelocity(entity);
     }
     
-    /**
-     * Sets the world relative velocity for the given player
-     * Using minecraft's methods to set the velocity of an entity will set player relative velocity
-     */
+    /** Sets the entity's velocity from a world-space vector; see {@link #getWorldVelocity}. */
     public static void setWorldVelocity(Entity entity, Vec3 worldVelocity) {
-        GravityDirection gravDir = getGravityDirectionVec(entity);
-        entity.setDeltaMovement(RotationUtil.vecWorldToPlayer(worldVelocity, gravDir));
+        net.memezforbeanz.gravityapi.util.VelocityFrames.setWorldVelocity(entity, worldVelocity);
     }
     
     /**

@@ -33,6 +33,13 @@ public final class PlacementProperties {
     /** Null means that at least one orientation cannot be represented by this block's states. */
     public static BlockState map(BlockState proposed, BlockState nativeState, PlacementFrame frame) {
         CubeRotation r = frame.rotation;
+        if (find(proposed, RailShape.class) != null) {
+            if (r.y() != Direction.UP) return null;
+            for (net.minecraft.world.level.block.Rotation yaw : net.minecraft.world.level.block.Rotation.values()) {
+                if (CubeRotation.of(yaw).equals(r)) return proposed.rotate(yaw);
+            }
+            return null;
+        }
         Property<AttachFace> attachment = find(proposed, AttachFace.class);
         Property<Direction> heading = attachment == null ? null : horizontal(proposed);
         BlockState result = proposed;

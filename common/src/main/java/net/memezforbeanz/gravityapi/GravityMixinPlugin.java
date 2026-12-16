@@ -33,8 +33,11 @@ public class GravityMixinPlugin implements IMixinConfigPlugin
 		{
 			case "ACEntityMixin" -> isModLoaded("alexscaves");
 			case "MutantEndermanMixin" -> isModLoaded("mutantmonsters");
+			case "BubbleGeneratorAtmosphereMixin" -> isModLoaded("beyond_oxygen");
 			case "CosmosGravityProcedureMixin" -> isModLoaded("cosmos");
-			case "VS2EntityDraggerMixin", "VS2EntityShipCollisionUtilsMixin", "VS2RotationRelocationMixin" -> isModLoaded("valkyrienskies");
+			case "CreateTrackItemMixin", "CreateTrackOutlineMixin" -> isModLoaded("create");
+			case "VS2EntityDraggerMixin", "VS2EntityShipCollisionUtilsMixin", "VS2RotationRelocationMixin",
+					"VS2MountedToDataMixin", "VS2RiderDismountMixin" -> isModLoaded("valkyrienskies");
 			default -> !name.startsWith("Embeddium") || isModLoaded("embeddium");
 		};
 	}

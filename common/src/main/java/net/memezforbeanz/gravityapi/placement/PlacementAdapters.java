@@ -47,11 +47,16 @@ public final class PlacementAdapters {
     public static boolean nativeOnly(BlockState state, BlockPlaceContext context) {
         if (state.is(BLACKLIST)) return true;
         if (state.getBlock() instanceof IGravityPlacementAware) return false;
-        return PlacementProperties.secondaryPositions(state)
-                || PlacementProperties.find(state, RailShape.class) != null
+        boolean layeredBed = state.getBlock() instanceof net.minecraft.world.level.block.BedBlock
+                && net.memezforbeanz.gravityapi.config.GravityServerConfig.rotationLayer();
+        return (PlacementProperties.secondaryPositions(state) && !layeredBed)
+                || (PlacementProperties.find(state, RailShape.class) != null
+                    && !net.memezforbeanz.gravityapi.config.GravityServerConfig.rotationLayer())
                 || (PlacementProperties.find(state, BellAttachType.class) != null
                     && !net.memezforbeanz.gravityapi.config.GravityServerConfig.rotationLayer())
+                // BedItem's own writer only changes the update flags; its head is placed by setPlacedBy (RotationBedMixin).
                 || (context.getItemInHand().getItem() instanceof BlockItem item
+                    && !(layeredBed && item instanceof net.minecraft.world.item.BedItem)
                     && CUSTOM_ITEM_PLACEMENT.get(item.getClass()));
     }
 
@@ -67,6 +72,10 @@ public final class PlacementAdapters {
         BlockState nativeState = selectedNative != null && selectedNative.canSurvive(context.getLevel(), context.getClickedPos())
                 ? selectedNative : null;
         CubeRotation r = frame.rotation;
+        if (block instanceof net.minecraft.world.level.block.BedBlock && r != null && r.y() != Direction.UP
+                && net.memezforbeanz.gravityapi.config.GravityServerConfig.rotationLayer() && !block.defaultBlockState().is(BLACKLIST)) {
+            return bed(block, context, frame);
+        }
         if (r == null || r.isIdentity() || nativeOnly(block.defaultBlockState(), context)) return nativeState;
         if (PlacementProperties.find(block.defaultBlockState(), SlabType.class) != null
                 && context.getLevel().getBlockState(context.getClickedPos()).is(block)) return nativeState;
@@ -131,6 +140,23 @@ public final class PlacementAdapters {
         // saved native state if those checks reject the mapped state.
         if (!mapped.equals(nativeState)) frame.fallback = nativeState;
         return mapped;
+    }
+
+    /** Beds off the floor: foot here, head one block along the rotated heading, both with the stored rotation. */
+    private static BlockState bed(Block block, BlockPlaceContext context, PlacementFrame frame) {
+        BlockPlaceContext local = new PlacementContext(context, frame, true);
+        Direction heading = frame.withInputs(true, local::getHorizontalDirection);
+        BlockState foot = block.defaultBlockState().setValue(net.minecraft.world.level.block.BedBlock.FACING, heading);
+        BlockState layered = net.memezforbeanz.gravityapi.rotation.RotationPlacement.layer(foot, context, frame);
+        if (layered == null) return null;
+        net.minecraft.core.BlockPos head = context.getClickedPos().relative(
+                frame.layerRotation.apply(layered.getValue(net.minecraft.world.level.block.BedBlock.FACING)));
+        net.minecraft.world.level.Level level = context.getLevel();
+        if (level.isOutsideBuildHeight(head) || !level.getWorldBorder().isWithinBounds(head) || !level.getBlockState(head).canBeReplaced(context)) {
+            frame.layerRotation = null;
+            return null;
+        }
+        return layered;
     }
 
     private static boolean isWall(BlockState state) {

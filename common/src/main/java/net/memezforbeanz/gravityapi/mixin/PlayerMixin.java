@@ -322,6 +322,19 @@ public abstract class PlayerMixin extends LivingEntity {
         Direction attackerNearest = attackerGravityDirection.getNearestDirection();
         return RotationUtil.rotWorldToPlayer(RotationUtil.rotPlayerToWorld(original.call(attacker), attacker.getXRot(), attackerNearest), targetNearest).x;
     }
+
+    /** The non-living target's push is built in its gravity plane (yaw above); push takes the field's frame. */
+    @WrapOperation(
+        method = "attack",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/entity/Entity;push(DDD)V"
+        )
+    )
+    private void wrapOperation_attack_push(Entity target, double x, double y, double z, Operation<Void> original) {
+        Vec3 push = net.memezforbeanz.gravityapi.util.VelocityFrames.localInFieldFrame(target, new Vec3(x, y, z));
+        original.call(target, push.x, push.y, push.z);
+    }
     
     @WrapOperation(
         method = "attack",

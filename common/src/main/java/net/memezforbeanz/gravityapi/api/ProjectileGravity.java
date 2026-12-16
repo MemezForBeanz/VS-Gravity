@@ -126,12 +126,12 @@ public final class ProjectileGravity {
             return null;
         }
         boolean framed = nonDownGravity(mob) || nonDownGravity(target);
-        if (!framed && !GravityFields.hasFields(projectile.level())) {
+        if (!framed && !GravityFields.hasFields(projectile.level()) && !Atmosphere.isVacuum(projectile)) {
             return null;
         }
         Vec3 origin = projectile.position();
         // Vanilla's own (raised) shot can cross a field the direct line misses
-        boolean affected = framed || (shot.lengthSqr() > 1.0E-9
+        boolean affected = framed || Atmosphere.isVacuum(projectile) || (shot.lengthSqr() > 1.0E-9
                 && simulateDrag(projectile, origin, shot.normalize(), speed, base).throughField());
         Vec3 solved = solve(origin, aimPoint(target), targetVelocity(target), affected,
                 direction -> simulateDrag(projectile, origin, direction, speed, base));
@@ -246,9 +246,18 @@ public final class ProjectileGravity {
         for (int t = 0; t < AIM_MAX_TICKS; t++) {
             throughField |= GravityFields.fieldAcceleration(projectile.level(), position) != null;
             Vec3 gravity = accelerationAt(projectile, position).scale(base);
+            boolean vacuum = (projectile instanceof AbstractArrow || projectile instanceof ThrowableProjectile)
+                    && Atmosphere.isVacuum(projectile.level(), position);
+            net.minecraft.world.level.material.FluidState fluid = projectile.level().getFluidState(net.minecraft.core.BlockPos.containing(position));
+            double drag = DRAG;
+            if (fluid.is(net.minecraft.tags.FluidTags.WATER)) {
+                drag = projectile instanceof AbstractArrow arrow ? ((net.memezforbeanz.gravityapi.mixin.atmosphere.ArrowAtmosphereAccessor) arrow).gravityapi$waterInertia() : 0.8F;
+            } else if (vacuum && !fluid.is(net.minecraft.tags.FluidTags.LAVA)) {
+                drag = 1;
+            }
             position = position.add(velocity);
             positions[t] = position;
-            velocity = velocity.scale(DRAG).add(gravity);
+            velocity = velocity.scale(drag).add(gravity);
         }
         return new Flight(positions, throughField);
     }
