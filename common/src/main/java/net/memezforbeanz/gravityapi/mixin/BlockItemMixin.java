@@ -51,8 +51,17 @@ public abstract class BlockItemMixin {
     private boolean gravityapi$writeRotation(BlockItem item, BlockPlaceContext context, BlockState state, Operation<Boolean> original) {
         PlacementFrame frame = PlacementFrame.current();
         if (frame == null || frame.layerRotation == null) return original.call(item, context, state);
-        return net.memezforbeanz.gravityapi.rotation.RotationScope.with(context.getLevel(), context.getClickedPos(), frame.layerRotation,
+        boolean placed = net.memezforbeanz.gravityapi.rotation.RotationScope.with(context.getLevel(), context.getClickedPos(), frame.layerRotation,
                 () -> original.call(item, context, state));
+        if (placed && !PlacementProperties.secondaryPositions(state)) {
+            // The block chose its connections before its rotation existed; redo them in its own frame.
+            var level = context.getLevel();
+            var pos = context.getClickedPos();
+            BlockState current = level.getBlockState(pos);
+            BlockState connected = Block.updateFromNeighbourShapes(current, level, pos);
+            if (connected != current && !connected.isAir()) level.setBlock(pos, connected, Block.UPDATE_ALL);
+        }
+        return placed;
     }
 
     @WrapMethod(method = "place")

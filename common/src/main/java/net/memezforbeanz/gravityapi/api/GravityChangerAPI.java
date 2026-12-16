@@ -61,6 +61,37 @@ public abstract class GravityChangerAPI {
         return comp != null && comp.isShipGravityPhysics();
     }
 
+    /**
+     * Whether the rotation-invariant capsule collider owns collision, pose checks, suffocation,
+     * and sneak edge-protection for {@code entity}. True for all non-DOWN gravity (cardinal and
+     * arbitrary/ship alike) on non-projectile entities when capsule collision is enabled.
+     */
+    public static boolean useCapsuleCollision(Entity entity) {
+        GravityCapabilityImpl comp = getGravityComponentEarly(entity);
+        return comp != null && comp.useCapsuleCollision();
+    }
+
+    /** True when {@code entity} is at plain world-DOWN gravity with no ship/arbitrary frame active. */
+    public static boolean isVanillaDown(Entity entity) {
+        GravityCapabilityImpl comp = getGravityComponentEarly(entity);
+        return comp == null || comp.isVanillaDown();
+    }
+
+    /**
+     * The frame to place an entity's eyes and look ray in: on the server, the one a player's client
+     * reported if plausible; otherwise the current direction.
+     */
+    public static GravityDirection getAuthoritativeGravityDirection(Entity entity) {
+        GravityCapabilityImpl comp = getGravityComponentEarly(entity);
+        return comp != null ? comp.getAuthoritativeGravityDirection() : GravityDirection.DOWN;
+    }
+
+    /** Per-entity capsule collision, ship attachment, and client-frame sync state. */
+    public static @Nullable net.memezforbeanz.gravityapi.capabilities.GravityFrameState getFrameState(Entity entity) {
+        GravityCapabilityImpl comp = getGravityComponentEarly(entity);
+        return comp != null ? comp.getFrameState() : null;
+    }
+
     /** Add the entity's pending field free-fall acceleration (from travel). */
     public static void applyFreeFallAcceleration(Entity entity) {
         GravityCapabilityImpl comp = getGravityComponentEarly(entity);
@@ -70,7 +101,11 @@ public abstract class GravityChangerAPI {
     }
 
     public static double getGravityStrength(Entity entity) {
-        return getGravityComponent(entity).getCurrGravityStrength();
+        double strength = getGravityComponent(entity).getCurrGravityStrength();
+        if (entity instanceof net.minecraft.world.entity.LivingEntity && !isPlanetGravitySuppressed(entity) && Atmosphere.isVacuum(entity)) {
+            strength *= net.memezforbeanz.gravityapi.atmosphere.AtmosphereCompat.livingGravity(entity);
+        }
+        return strength;
     }
     
     /**
@@ -129,7 +164,7 @@ public abstract class GravityChangerAPI {
 
     /**
      * Whether planet mods (Ad Astra, Cosmic Horizons) must not add their gravity: a strength
-     * override holds, or a projectile is inside a gravity field (which is its only gravity).
+     * override holds, or a projectile is inside a gravity field.
      */
     public static boolean isPlanetGravitySuppressed(Entity entity) {
         return isGravityStrengthOverridden(entity)
@@ -214,28 +249,23 @@ public abstract class GravityChangerAPI {
     }
     
     /**
-     * Returns the world relative velocity for the given entity
-     * Using minecraft's methods to get the velocity will return entity local velocity
+     * The entity's world-space velocity. {@code getDeltaMovement()} is world space too, except inside the
+     * entity's own tick (and Entity#move), where it is held in the gravity frame; this works in both.
      */
     public static Vec3 getWorldVelocity(Entity entity) {
-        GravityDirection gravDir = getGravityDirectionVec(entity);
-        return RotationUtil.vecPlayerToWorld(entity.getDeltaMovement(), gravDir);
+        return net.memezforbeanz.gravityapi.util.VelocityFrames.worldVelocity(entity);
     }
     
-    /**
-     * Sets the world relative velocity for the given player
-     * Using minecraft's methods to set the velocity of an entity will set player relative velocity
-     */
+    /** Sets the entity's velocity from a world-space vector; see {@link #getWorldVelocity}. */
     public static void setWorldVelocity(Entity entity, Vec3 worldVelocity) {
-        GravityDirection gravDir = getGravityDirectionVec(entity);
-        entity.setDeltaMovement(RotationUtil.vecWorldToPlayer(worldVelocity, gravDir));
+        net.memezforbeanz.gravityapi.util.VelocityFrames.setWorldVelocity(entity, worldVelocity);
     }
     
     /**
      * Returns eye position offset from feet position for the given entity
      */
     public static Vec3 getEyeOffset(Entity entity) {
-        GravityDirection gravDir = getGravityDirectionVec(entity);
+        GravityDirection gravDir = getAuthoritativeGravityDirection(entity);
         return RotationUtil.vecPlayerToWorld(new Vec3(0, (double) entity.getEyeHeight(), 0), gravDir);
     }
     

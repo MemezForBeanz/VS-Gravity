@@ -12,6 +12,9 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.memezforbeanz.gravityapi.api.GravityChangerAPI;
 import net.memezforbeanz.gravityapi.api.GravityDirection;
+import net.memezforbeanz.gravityapi.capabilities.GravityFrameState;
+import net.memezforbeanz.gravityapi.collision.MinecraftObstacleCollector;
+import net.memezforbeanz.gravityapi.platform.PlatformHooks;
 import net.memezforbeanz.gravityapi.util.RotationUtil;
 
 import net.minecraft.core.BlockPos;
@@ -134,7 +137,51 @@ public abstract class PlayerMixin extends LivingEntity {
     private void inject_adjustMovementForSneaking(Vec3 movement, MoverType type, CallbackInfoReturnable<Vec3> cir) {
         Entity this_ = (Entity) (Object) this;
 
-        // On VS ships the world-space edge back-off probes never see ship blocks and would zero sneak movement: skip under ship gravity physics
+        if (GravityChangerAPI.useCapsuleCollision(this_)) {
+            GravityFrameState state = GravityChangerAPI.getFrameState(this_);
+            boolean grounded = (state != null && state.isCapsuleFrameGrounded()) || this_.onGround();
+            if (!this.abilities.flying && (type == MoverType.SELF || type == MoverType.PLAYER)
+                    && this.isStayingOnGroundSurface() && grounded) {
+                GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(this_);
+                Vec3 frameUp = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 1.0D, 0.0D)).normalize();
+                double probeDepth = PlatformHooks.stepHeight(this_) + 0.15D;
+
+                // Only back off if we actually stand on something right now (world or ship)
+                if (!MinecraftObstacleCollector.hasSupportBelow(this_, this_.position(), frameUp, probeDepth)) {
+                    cir.setReturnValue(movement);
+                    return;
+                }
+
+                Vec3 localMove = gravityDirection.vecWorldToPlayer(movement);
+                double dx = localMove.x;
+                double dz = localMove.z;
+                double step = 0.05D;
+
+                while (dx != 0.0D && !MinecraftObstacleCollector.hasSupportBelow(
+                        this_, this_.position().add(gravityDirection.vecPlayerToWorld(new Vec3(dx, 0.0D, 0.0D))),
+                        frameUp, probeDepth)) {
+                    dx = Math.abs(dx) < step ? 0.0D : (dx > 0.0D ? dx - step : dx + step);
+                }
+                while (dz != 0.0D && !MinecraftObstacleCollector.hasSupportBelow(
+                        this_, this_.position().add(gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 0.0D, dz))),
+                        frameUp, probeDepth)) {
+                    dz = Math.abs(dz) < step ? 0.0D : (dz > 0.0D ? dz - step : dz + step);
+                }
+                while (dx != 0.0D && dz != 0.0D && !MinecraftObstacleCollector.hasSupportBelow(
+                        this_, this_.position().add(gravityDirection.vecPlayerToWorld(new Vec3(dx, 0.0D, dz))),
+                        frameUp, probeDepth)) {
+                    dx = Math.abs(dx) < step ? 0.0D : (dx > 0.0D ? dx - step : dx + step);
+                    dz = Math.abs(dz) < step ? 0.0D : (dz > 0.0D ? dz - step : dz + step);
+                }
+
+                cir.setReturnValue(gravityDirection.vecPlayerToWorld(new Vec3(dx, localMove.y, dz)));
+            } else {
+                cir.setReturnValue(movement);
+            }
+            return;
+        }
+
+        // Legacy fallback when capsuleCollision is disabled
         if (GravityChangerAPI.isShipGravityPhysics(this_)) {
             cir.setReturnValue(movement);
             return;
@@ -274,6 +321,19 @@ public abstract class PlayerMixin extends LivingEntity {
         Direction targetNearest = targetGravityDirection.getNearestDirection();
         Direction attackerNearest = attackerGravityDirection.getNearestDirection();
         return RotationUtil.rotWorldToPlayer(RotationUtil.rotPlayerToWorld(original.call(attacker), attacker.getXRot(), attackerNearest), targetNearest).x;
+    }
+
+    /** The non-living target's push is built in its gravity plane (yaw above); push takes the field's frame. */
+    @WrapOperation(
+        method = "attack",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/world/entity/Entity;push(DDD)V"
+        )
+    )
+    private void wrapOperation_attack_push(Entity target, double x, double y, double z, Operation<Void> original) {
+        Vec3 push = net.memezforbeanz.gravityapi.util.VelocityFrames.localInFieldFrame(target, new Vec3(x, y, z));
+        original.call(target, push.x, push.y, push.z);
     }
     
     @WrapOperation(

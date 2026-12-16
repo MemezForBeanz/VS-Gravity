@@ -6,9 +6,12 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import net.memezforbeanz.gravityapi.api.GravityChangerAPI;
 import net.memezforbeanz.gravityapi.api.GravityDirection;
+import net.memezforbeanz.gravityapi.collision.CapsuleCollider;
+import net.memezforbeanz.gravityapi.collision.MinecraftObstacleCollector;
 import net.memezforbeanz.gravityapi.util.RotationUtil;
 import com.mojang.authlib.GameProfile;
 
@@ -17,18 +20,54 @@ import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
 
 @Mixin(LocalPlayer.class)
 public abstract class LocalPlayerEntityMixin extends AbstractClientPlayer {
     public LocalPlayerEntityMixin(ClientLevel world, GameProfile profile) {
         super(world, profile);
     }
-    
+
     @Shadow
     protected abstract boolean suffocatesAt(BlockPos pos);
-    
+
+    @Inject(method = "suffocatesAt", at = @At("HEAD"), cancellable = true)
+    private void inject_suffocatesAt_capsule(BlockPos pos, CallbackInfoReturnable<Boolean> cir) {
+        if (!GravityChangerAPI.useCapsuleCollision(this)) {
+            return;
+        }
+        BlockState state = this.level().getBlockState(pos);
+        if (state.isAir() || !state.isSuffocating(this.level(), pos)) {
+            cir.setReturnValue(false);
+            return;
+        }
+        VoxelShape shape = state.getCollisionShape(this.level(), pos);
+        if (shape.isEmpty()) {
+            cir.setReturnValue(false);
+            return;
+        }
+        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(this);
+        Vec3 frameUp = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 1.0D, 0.0D)).normalize();
+        for (AABB part : shape.toAabbs()) {
+            AABB worldPart = part.move(pos);
+            if (CapsuleCollider.overlapsBox(
+                    MinecraftObstacleCollector.toVec3d(this.position()),
+                    MinecraftObstacleCollector.toVec3d(frameUp),
+                    this.getBbWidth(),
+                    this.getBbHeight(),
+                    MinecraftObstacleCollector.toBox3d(worldPart),
+                    1.0E-4D
+            )) {
+                cir.setReturnValue(true);
+                return;
+            }
+        }
+        cir.setReturnValue(false);
+    }
+
     @Redirect(
         method = "Lnet/minecraft/client/player/LocalPlayer;suffocatesAt(Lnet/minecraft/core/BlockPos;)Z",
         at = @At(
@@ -38,7 +77,6 @@ public abstract class LocalPlayerEntityMixin extends AbstractClientPlayer {
         )
     )
     private AABB redirect_wouldCollideAt_new_0(double x1, double y1, double z1, double x2, double y2, double z2, BlockPos pos) {
-        // Skip transformation for arbitrary gravity (VS ships) - use vanilla behavior
         if (GravityChangerAPI.isArbitraryGravity(this)) {
             return new AABB(x1, y1, z1, x2, y2, z2);
         }
@@ -47,7 +85,7 @@ public abstract class LocalPlayerEntityMixin extends AbstractClientPlayer {
         if (gravityDirection.equals(GravityDirection.DOWN)) {
             return new AABB(x1, y1, z1, x2, y2, z2);
         }
-        
+
         Direction nearestDir = gravityDirection.getNearestDirection();
         AABB playerBox = this.getBoundingBox();
         Vec3 playerMask = RotationUtil.maskPlayerToWorld(0.0D, 1.0D, 0.0D, nearestDir);
@@ -59,23 +97,29 @@ public abstract class LocalPlayerEntityMixin extends AbstractClientPlayer {
             playerMask.multiply(playerBox.maxX, playerBox.maxY, playerBox.maxZ).add(posMask.multiply(posBox.maxX, posBox.maxY, posBox.maxZ))
         );
     }
-    
+
     @Inject(
         method = "Lnet/minecraft/client/player/LocalPlayer;moveTowardsClosestSpace(DD)V",
         at = @At("HEAD"),
         cancellable = true
     )
     private void inject_pushOutOfBlocks(double x, double z, CallbackInfo ci) {
-        // Skip for arbitrary gravity (VS ships) - use vanilla behavior
-        if (GravityChangerAPI.isArbitraryGravity(this)) return;
-
         GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(this);
-        if (gravityDirection.equals(GravityDirection.DOWN)) return;
+        if (gravityDirection.equals(GravityDirection.DOWN)) {
+            return;
+        }
+        // Under capsule collision the depenetration sweep already pushes cleanly out of both
+        // world and ship walls along exact normals; only run the cardinal block-escape fallback
+        // when off-ship and touching a suffocating world cell.
+        if (GravityChangerAPI.useCapsuleCollision(this) && gravityDirection.isShipAnchored()) {
+            ci.cancel();
+            return;
+        }
 
         ci.cancel();
-        
+
         Direction nearestDir = gravityDirection.getNearestDirection();
-        Vec3 pos = RotationUtil.vecPlayerToWorld(new Vec3(x - this.getX(), 0.0D, z - this.getZ()), gravityDirection).add(this.position());
+        Vec3 pos = gravityDirection.vecPlayerToWorld(new Vec3(x - this.getX(), 0.0D, z - this.getZ())).add(this.position());
         BlockPos blockPos = BlockPos.containing(pos);
         if (this.suffocatesAt(blockPos)) {
             double dx = pos.x - (double) blockPos.getX();
@@ -83,7 +127,7 @@ public abstract class LocalPlayerEntityMixin extends AbstractClientPlayer {
             double dz = pos.z - (double) blockPos.getZ();
             Direction direction = null;
             double minDistToEdge = Double.MAX_VALUE;
-            
+
             Direction[] directions = new Direction[]{Direction.WEST, Direction.EAST, Direction.NORTH, Direction.SOUTH};
             for (Direction playerDirection : directions) {
                 Direction worldDirection = RotationUtil.dirPlayerToWorld(playerDirection, nearestDir);
@@ -95,13 +139,12 @@ public abstract class LocalPlayerEntityMixin extends AbstractClientPlayer {
                     direction = playerDirection;
                 }
             }
-            
+
             if (direction != null) {
                 Vec3 velocity = this.getDeltaMovement();
                 if (direction.getAxis() == Direction.Axis.X) {
                     this.setDeltaMovement(0.1D * (double) direction.getStepX(), velocity.y, velocity.z);
-                }
-                else if (direction.getAxis() == Direction.Axis.Z) {
+                } else if (direction.getAxis() == Direction.Axis.Z) {
                     this.setDeltaMovement(velocity.x, velocity.y, 0.1D * (double) direction.getStepZ());
                 }
             }

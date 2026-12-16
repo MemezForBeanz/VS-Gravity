@@ -1,0 +1,28 @@
+name: Build & Test
+
+on:
+  pull_request:
+    branches: [ main ]
+  push:
+    branches: [ main, 'feat/**' ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests and build all loaders
+        run: ./gradlew :common:test build --stacktrace
+
+      # Boots a real Forge server, so this also proves the mixins apply
+      - name: Run in-game tests
+        timeout-minutes: 6
+        run: ./gradlew :forge:runGameTest -PwithoutVS2

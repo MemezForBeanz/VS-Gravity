@@ -31,4 +31,22 @@ public final class PlatformHooks {
     public static @Nullable BlockPathTypes fluidPathType(FluidState state, BlockGetter level, BlockPos pos, @Nullable Mob mob, boolean canFluidLog) {
         throw new AssertionError();
     }
+
+    /**
+     * Whether this loader drives living-entity gravity through an attribute ({@code forge:entity_gravity})
+     * rather than multiplying the hardcoded 0.08 constant inside {@code LivingEntity#travel}.
+     */
+    @ExpectPlatform
+    public static boolean usesGravityAttribute() {
+        throw new AssertionError();
+    }
+
+    /**
+     * Apply or clear the transient gravity-strength modifier on {@code entity} when
+     * {@link #usesGravityAttribute()} is true. No-op on Fabric and non-living entities.
+     */
+    @ExpectPlatform
+    public static void syncGravityStrengthAttribute(Entity entity, double strength) {
+        throw new AssertionError();
+    }
 }

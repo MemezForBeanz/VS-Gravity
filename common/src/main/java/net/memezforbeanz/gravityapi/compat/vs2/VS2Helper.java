@@ -2,6 +2,7 @@ package net.memezforbeanz.gravityapi.compat.vs2;
 
 import net.memezforbeanz.gravityapi.util.ShipIntersectionCache;
 import net.memezforbeanz.gravityapi.api.GravityChangerAPI;
+import net.memezforbeanz.gravityapi.collision.AffineFrame;
 import net.memezforbeanz.gravityapi.api.GravityDirection;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -11,6 +12,7 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import org.jetbrains.annotations.Nullable;
+import org.joml.Matrix4dc;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -76,6 +78,33 @@ public class VS2Helper {
             LOGGER.warn("[VS2Helper] Failed to initialize VS2 integration: {}", e.getMessage());
             getShipManagingPosMethod = null;
             getShipsIntersectingMethod = null;
+        }
+    }
+
+    /** World velocity in blocks/tick, including rotation about the ship's centre of mass. */
+    public static Vec3 surfaceVelocity(Entity entity, BlockPos surface) {
+        Level level = entity.level();
+        Vec3 down = net.memezforbeanz.gravityapi.util.VelocityFrames.toWorld(entity, new Vec3(0, -1, 0));
+        AABB box = entity.getBoundingBox();
+        double extent = (Math.abs(down.x) * box.getXsize() + Math.abs(down.y) * box.getYsize() + Math.abs(down.z) * box.getZsize()) * 0.5;
+        Vec3 contact = box.getCenter().add(down.scale(extent));
+        Object ship = getShipAtBlock(level, surface);
+        // VS2's world-space collision path may leave the fall-damage position in world space.
+        // Require actual deck support, rather than treating any intersecting ship as a surface.
+        if (ship == null && level.getBlockState(surface).isAir() && isSupportedByShipDeck(entity, down, 0.2)) {
+            ship = getShipEntityIsOn(entity);
+        }
+        if (ship == null) return Vec3.ZERO;
+        try {
+            org.joml.Vector3dc linear = (org.joml.Vector3dc) cachedMethod(ship.getClass(), "getVelocity").invoke(ship);
+            org.joml.Vector3dc omega = (org.joml.Vector3dc) cachedMethod(ship.getClass(), "getOmega").invoke(ship);
+            Object transform = cachedMethod(ship.getClass(), "getTransform").invoke(ship);
+            org.joml.Vector3dc centre = (org.joml.Vector3dc) cachedMethod(transform.getClass(), "getPositionInWorld").invoke(transform);
+            org.joml.Vector3d velocity = new org.joml.Vector3d(omega).cross(
+                    new org.joml.Vector3d(contact.x, contact.y, contact.z).sub(centre)).add(linear).mul(0.05);
+            return new Vec3(velocity.x, velocity.y, velocity.z);
+        } catch (ReflectiveOperationException | ClassCastException e) {
+            return Vec3.ZERO;
         }
     }
 
@@ -187,6 +216,63 @@ public class VS2Helper {
         @Nullable
         public Vec3 directionToShip(Vec3 worldDir) {
             return transformDirection(worldToShip, worldDir);
+        }
+    }
+
+    private static boolean collisionFrameWarned = false;
+
+    /**
+     * The collision frames of all ships whose world bounds intersect {@code worldBox}. Each ship's
+     * matrices are copied out here, once per call, so colliding against them needs no reflection.
+     */
+    public static java.util.List<AffineFrame> collisionFramesIntersecting(Level level, AABB worldBox) {
+        init();
+        java.util.List<AffineFrame> frames = new java.util.ArrayList<>();
+        if (getShipsIntersectingMethod == null) {
+            return frames;
+        }
+        try {
+            Object ships = getShipsIntersectingMethod.invoke(null, level, worldBox);
+            if (ships instanceof Iterable<?> iterable) {
+                for (Object ship : iterable) {
+                    AffineFrame frame = collisionFrameOf(ship);
+                    if (frame != null) {
+                        frames.add(frame);
+                    } else if (ship != null) {
+                        warnCollisionFrame("ship " + safeShipId(ship) + " has no readable transform", null);
+                    }
+                }
+            }
+        } catch (Exception e) {
+            warnCollisionFrame("the ship lookup failed", e);
+        }
+        return frames;
+    }
+
+    @Nullable
+    private static AffineFrame collisionFrameOf(@Nullable Object ship) {
+        if (getWorldToShipMatrixFromShip(ship) instanceof Matrix4dc worldToShip
+                && getShipToWorldMatrixFromShip(ship) instanceof Matrix4dc shipToWorld) {
+            return AffineFrame.of(rows(worldToShip), rows(shipToWorld), ship);
+        }
+        return null;
+    }
+
+    /** A JOML matrix's upper three rows, row-major (JOML names its elements m[column][row]). */
+    private static double[] rows(Matrix4dc m) {
+        return new double[] {
+                m.m00(), m.m10(), m.m20(), m.m30(),
+                m.m01(), m.m11(), m.m21(), m.m31(),
+                m.m02(), m.m12(), m.m22(), m.m32(),
+        };
+    }
+
+    /** Entities fall through a ship whose frame can't be read, so say why (once, not every tick). */
+    private static void warnCollisionFrame(String reason, @Nullable Exception e) {
+        if (!collisionFrameWarned) {
+            collisionFrameWarned = true;
+            LOGGER.error("[VS2Helper] Entities under custom gravity will not collide with some ships: {} (logged once)",
+                    reason, e);
         }
     }
 
@@ -904,6 +990,15 @@ public class VS2Helper {
         if (matrix == null) {
             return null;
         }
+        if (matrix instanceof Matrix4dc m) {
+            org.joml.Vector3d v = new org.joml.Vector3d(vec.x, vec.y, vec.z);
+            if ("transformPosition".equals(methodName)) {
+                m.transformPosition(v);
+            } else {
+                m.transformDirection(v);
+            }
+            return new Vec3(v.x, v.y, v.z);
+        }
         try {
             Class<?> vector3dClass = vector3dClass();
             Object vector = newVector3d(vec.x, vec.y, vec.z);
@@ -1135,17 +1230,25 @@ public class VS2Helper {
     // VS2's entity-dragging bookkeeping, resolved lazily
     private static Method getDraggingInformationMethod = null;
     private static Method setLastShipStoodOnMethod = null;
+    private static Method setIgnoreNextGroundStandMethod = null;
     private static boolean draggingInitAttempted = false;
 
     /**
      * Keep VS2 dragging an entity standing on a ship. VS2 only drags entities whose
      * {@code lastShipStoodOn} was refreshed recently, and refreshes it in its collision code, which
-     * ship-gravity entities skip.
+     * capsule-collided entities skip.
      *
      * @return true if the entity is on a ship and the dragging info was updated
      */
     public static boolean markStandingOnShip(Entity entity) {
-        Object ship = getShipEntityIsOn(entity);
+        return markStandingOnShip(entity, getShipEntityIsOn(entity));
+    }
+
+    /**
+     * Report the exact ship handle returned by {@link net.memezforbeanz.gravityapi.collision.CapsuleCollider}
+     * to VS2's entity dragger so VS2 carries, interpolates, and exempts the entity cleanly.
+     */
+    public static boolean markStandingOnShip(Entity entity, @Nullable Object ship) {
         if (ship == null) {
             return false;
         }
@@ -1158,6 +1261,11 @@ public class VS2Helper {
                 Class<?> infoClass = Class.forName(
                         "org.valkyrienskies.mod.common.util.EntityDraggingInformation");
                 setLastShipStoodOnMethod = infoClass.getMethod("setLastShipStoodOn", Long.class);
+                try {
+                    setIgnoreNextGroundStandMethod = infoClass.getMethod("setIgnoreNextGroundStand", boolean.class);
+                } catch (NoSuchMethodException ignored) {
+                    setIgnoreNextGroundStandMethod = null;
+                }
                 LOGGER.info("[VS2Helper] Initialized VS2 entity-dragging integration");
             }
             if (getDraggingInformationMethod == null || setLastShipStoodOnMethod == null) {
@@ -1166,6 +1274,9 @@ public class VS2Helper {
             Long shipId = (Long) cachedMethod(ship.getClass(), "getId").invoke(ship);
             Object draggingInfo = getDraggingInformationMethod.invoke(entity);
             setLastShipStoodOnMethod.invoke(draggingInfo, shipId);
+            if (setIgnoreNextGroundStandMethod != null) {
+                setIgnoreNextGroundStandMethod.invoke(draggingInfo, true);
+            }
             return true;
         } catch (Exception e) {
             if (ShipCollisionDebug.shouldLog(entity)) {
@@ -1173,6 +1284,20 @@ public class VS2Helper {
             }
             return false;
         }
+    }
+
+    /** Transform a world position into a specific ship's shipyard coordinates. */
+    @Nullable
+    public static Vec3 worldToShipPositionOfShip(@Nullable Object ship, Vec3 worldPos) {
+        Object matrix = getWorldToShipMatrixFromShip(ship);
+        return matrix != null ? transformPosition(matrix, worldPos) : null;
+    }
+
+    /** Transform a shipyard position of a specific ship back into world coordinates. */
+    @Nullable
+    public static Vec3 shipToWorldPositionOfShip(@Nullable Object ship, Vec3 shipPos) {
+        Object matrix = getShipToWorldMatrixFromShip(ship);
+        return matrix != null ? transformPosition(matrix, shipPos) : null;
     }
 
     /** World-space ship up (ship +Y), or {@code null} off-ship. */

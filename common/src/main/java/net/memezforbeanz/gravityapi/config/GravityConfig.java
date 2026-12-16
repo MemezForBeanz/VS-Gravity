@@ -27,6 +27,7 @@ public class GravityConfig
 	public static ForgeConfigSpec.BooleanValue debugShipCollision;
 	public static ForgeConfigSpec.BooleanValue fieldFreeFall;
 	public static ForgeConfigSpec.DoubleValue fieldTiltSeconds;
+	public static ForgeConfigSpec.BooleanValue capsuleCollision;
 
     static 
     {
@@ -53,6 +54,7 @@ public class GravityConfig
     	GravityConfig.debugShipCollision = config.comment("log every ship-gravity collision step for players to latest.log (tag VSGravityCollision). Diagnostics only: very verbose; can be toggled while the game runs.").define("debugShipCollision", false);
     	GravityConfig.fieldFreeFall = config.comment("Mario Galaxy style fields: away from any surface, an entity keeps its gravity frame and falls along the field's pull, its view slowly tilting toward the face it will land on. Off: fields flip gravity straight away").define("fieldFreeFall", true);
     	GravityConfig.fieldTiltSeconds = config.comment("seconds a field free fall takes to tilt the view 90 degrees toward its landing face").defineInRange("fieldTiltSeconds", 1.5, 0.05, 60.0);
+    	GravityConfig.capsuleCollision = config.comment("use the rotation-invariant capsule collider for all non-DOWN gravity (unifies cardinal, arbitrary, and VS2 ship collision)").define("capsuleCollision", true);
         config.pop();
     }
 }

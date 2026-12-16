@@ -19,7 +19,9 @@ public final class GravityNetwork {
     private static final ResourceLocation ROTATIONS = id("rotations");
     private static final ResourceLocation GRAVITY = id("gravity");
     private static final ResourceLocation SYNC_STATE = id("sync_state");
+    private static final ResourceLocation ATMOSPHERE = id("atmosphere");
     private static final ResourceLocation PLATING = id("plating");
+    private static final ResourceLocation PLAYER_FRAME = id("player_frame");
     private static ResourceLocation id(String path) { return new ResourceLocation("gravityapi", path); }
 
     public static void registerMessages() {
@@ -27,6 +29,7 @@ public final class GravityNetwork {
         registered = true;
         receiver(NetworkManager.c2s(), SYNC_STATE, UpdateGravitySyncStatePacket::new, UpdateGravitySyncStatePacket.Handler::onMessage);
         receiver(NetworkManager.c2s(), PLATING, UpdatePlatingGravityPacket::new, UpdatePlatingGravityPacket.Handler::onMessage);
+        receiver(NetworkManager.c2s(), PLAYER_FRAME, SyncPlayerFramePacket::new, SyncPlayerFramePacket.Handler::onMessage);
         if (Platform.getEnvironment() == Env.CLIENT) ClientReceivers.register();
     }
     private static <T> void receiver(NetworkManager.Side side, ResourceLocation id, Function<FriendlyByteBuf, T> decoder,
@@ -36,15 +39,18 @@ public final class GravityNetwork {
     // Keep client handlers behind a class only initialized in the client environment.
     private static final class ClientReceivers {
         static void register() {
+            receiver(NetworkManager.s2c(), ATMOSPHERE, UpdateAtmospherePacket::new, UpdateAtmospherePacket::handle);
             receiver(NetworkManager.s2c(), ROTATIONS, RotationSync::new, RotationSync::handle);
             receiver(NetworkManager.s2c(), GRAVITY, UpdateGravityCapabilityPacket::new, UpdateGravityCapabilityPacket.Handler::onMessage);
         }
     }
     private static ResourceLocation encode(Object message, FriendlyByteBuf buf) {
+        if (message instanceof UpdateAtmospherePacket packet) { packet.encode(buf); return ATMOSPHERE; }
         if (message instanceof RotationSync packet) { packet.encode(buf); return ROTATIONS; }
         if (message instanceof UpdateGravityCapabilityPacket packet) { packet.encode(buf); return GRAVITY; }
         if (message instanceof UpdateGravitySyncStatePacket packet) { packet.encode(buf); return SYNC_STATE; }
         if (message instanceof UpdatePlatingGravityPacket packet) { packet.encode(buf); return PLATING; }
+        if (message instanceof SyncPlayerFramePacket packet) { packet.encode(buf); return PLAYER_FRAME; }
         throw new IllegalArgumentException("Unknown gravity packet: " + message.getClass());
     }
     public static <MSG> void sendToServer(MSG message) {

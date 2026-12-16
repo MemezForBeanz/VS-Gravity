@@ -21,6 +21,16 @@ dependencies {
 
     // Ad Astra is multiloader; compile-only for its gravity events API (compat.planets.AdAstraCompat)
     modCompileOnly("maven.modrinth:ad-astra:$adastra_version") { transitive = false }
+
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.named('test', Test) {
+    useJUnitPlatform()
+    testLogging {
+        events "passed", "skipped", "failed"
+    }
 }
 
 tasks.withType(JavaCompile).configureEach { options.compilerArgs += ['-Xmaxerrs', '5000'] }

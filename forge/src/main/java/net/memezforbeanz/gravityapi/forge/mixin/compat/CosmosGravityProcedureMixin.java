@@ -40,7 +40,9 @@ public abstract class CosmosGravityProcedureMixin {
     )
     private static void gravityapi$yieldToStrengthOverride(Event event, LevelAccessor world, Entity entity,
                                                             CallbackInfo ci) {
-        if (entity != null && GravityChangerAPI.isPlanetGravitySuppressed(entity)) {
+        if (entity != null && (GravityChangerAPI.isPlanetGravitySuppressed(entity)
+                || (entity instanceof net.minecraft.world.entity.LivingEntity
+                    && net.memezforbeanz.gravityapi.api.Atmosphere.isVacuum(entity)))) {
             if (entity.isNoGravity()) {
                 entity.setNoGravity(false);
             }

@@ -1,6 +1,5 @@
 package net.memezforbeanz.gravityapi.mixin;
 
-
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -10,12 +9,12 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 import net.memezforbeanz.gravityapi.api.GravityChangerAPI;
-import net.memezforbeanz.gravityapi.util.RotationUtil;
+import net.memezforbeanz.gravityapi.api.GravityDirection;
 
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Direction;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.EntityCollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
@@ -24,11 +23,11 @@ public abstract class EntityCollisionContextMixin {
     @Shadow
     @Final
     private Entity entity;
-    
+
     @Shadow
     @Final
     private double entityBottom;
-    
+
     @Redirect(
         method = "<init>(Lnet/minecraft/world/entity/Entity;)V",
         at = @At(
@@ -38,19 +37,15 @@ public abstract class EntityCollisionContextMixin {
         )
     )
     private static double redirect_init_getY_0(Entity entity) {
-        // For arbitrary gravity (VS ships), skip - let VS2 handle collision context
-        if (GravityChangerAPI.isArbitraryGravity(entity)) {
+        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(entity);
+        if (gravityDirection.equals(GravityDirection.DOWN)) {
             return entity.getY();
         }
-
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(entity);
-        if (gravityDirection == Direction.DOWN) {
-            return entity.getY();
-        }
-        
-        return RotationUtil.boxWorldToPlayer(entity.getBoundingBox(), gravityDirection).minY;
+        // Project the entity's feet position onto its own gravity-frame up axis
+        Vec3 up = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 1.0D, 0.0D)).normalize();
+        return entity.position().dot(up);
     }
-    
+
     @Inject(
         method = "Lnet/minecraft/world/phys/shapes/EntityCollisionContext;isAbove(Lnet/minecraft/world/phys/shapes/VoxelShape;Lnet/minecraft/core/BlockPos;Z)Z",
         at = @At("HEAD"),
@@ -58,24 +53,21 @@ public abstract class EntityCollisionContextMixin {
     )
     private void inject_isAbove(VoxelShape shape, BlockPos pos, boolean defaultValue, CallbackInfoReturnable<Boolean> cir) {
         if (this.entity == null) return;
-        
-        // For arbitrary gravity (VS ships), skip - let VS2 handle collision
-        if (GravityChangerAPI.isArbitraryGravity(this.entity)) return;
 
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(this.entity);
-        if (gravityDirection == Direction.DOWN) return;
-        
+        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(this.entity);
+        if (gravityDirection.equals(GravityDirection.DOWN)) return;
+
         if (shape.isEmpty()) {
             cir.setReturnValue(true);
             return;
         }
-        
-        AABB shapeBox = RotationUtil.boxWorldToPlayer(
-            shape.bounds().inflate(-9.999999747378752E-6D), gravityDirection
-        );
-        AABB posBox = RotationUtil.boxWorldToPlayer(new AABB(pos), gravityDirection);
-        cir.setReturnValue(
-            this.entityBottom > posBox.minY + shapeBox.maxX
-        );
+
+        Vec3 up = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 1.0D, 0.0D)).normalize();
+        AABB worldBounds = shape.bounds().move(pos).inflate(-9.999999747378752E-6D);
+        // Maximum projection of the shape AABB along the entity's up vector
+        double maxProj = (up.x >= 0 ? worldBounds.maxX : worldBounds.minX) * up.x
+                + (up.y >= 0 ? worldBounds.maxY : worldBounds.minY) * up.y
+                + (up.z >= 0 ? worldBounds.maxZ : worldBounds.minZ) * up.z;
+        cir.setReturnValue(this.entityBottom > maxProj);
     }
 }

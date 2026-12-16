@@ -107,5 +107,7 @@
   "gravity_changer.plate.force.repulse": "Repulse",
 
   "block.gravityapi.gravity_generator": "Gravity Generator",
-  "item.gravityapi.gravity_generator": "Gravity Generator"
+  "item.gravityapi.gravity_generator": "Gravity Generator",
+  "gravityapi.create.rotated_track_connection": "Connecting Create tracks on walls and ceilings isn't supported yet",
+  "block.gravityapi.bed.wrong_gravity": "You can only sleep in this bed when your gravity matches it"
 }

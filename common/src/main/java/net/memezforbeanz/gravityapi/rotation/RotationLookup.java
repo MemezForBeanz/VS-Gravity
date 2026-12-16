@@ -24,6 +24,11 @@ public final class RotationLookup {
         }
         return chunk != null ? ((RotationChunk) chunk).gravityapi$rotations() : null;
     }
+    /** Cheap check before per-position lookups: has this level ever stored a rotation. */
+    public static boolean anyRotations(BlockGetter getter) {
+        Level level = level(getter);
+        return level != null && ((RotationLevel) level).gravityapi$hasRotations();
+    }
     public static CubeRotation get(BlockGetter getter, BlockPos pos) {
         Level level = level(getter);
         if (level == null) return null;

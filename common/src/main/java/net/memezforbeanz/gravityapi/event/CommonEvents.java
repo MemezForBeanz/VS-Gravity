@@ -37,6 +37,7 @@ public class CommonEvents
     /** A player starting to track an entity gets its gravity, applied without animation (otherwise only changes are sent). Called from ServerEntityMixin. */
     public static void onStartTracking(Entity target, ServerPlayer player)
     {
+        ((net.memezforbeanz.gravityapi.atmosphere.AtmosphereState.Holder) target).gravityapi$atmosphere().sendTo(target, player);
         GravityCapabilityImpl cap = GravityChangerAPI.getGravityComponentEarly(target);
         if (cap != null)
         {

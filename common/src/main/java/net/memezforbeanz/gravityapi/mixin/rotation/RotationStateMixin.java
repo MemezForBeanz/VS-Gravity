@@ -66,21 +66,24 @@ public abstract class RotationStateMixin {
     }
     @WrapMethod(method = "updateShape")
     private BlockState gravityapi$update(Direction direction, BlockState neighbour, LevelAccessor level, BlockPos pos, BlockPos neighbourPos, Operation<BlockState> original) {
-        var block = asState().getBlock();
-        // These hooks use direction only to detect loss of their supporting face. Arbitrary
-        // connection logic needs a fully transformed mutable world, which we cannot provide.
-        if (block instanceof net.minecraft.world.level.block.BellBlock || block instanceof net.minecraft.world.level.block.TorchBlock
-                || block instanceof net.minecraft.world.level.block.FaceAttachedHorizontalDirectionalBlock
-                || block instanceof net.minecraft.world.level.block.LadderBlock) {
-            CubeRotation r = RotationLookup.get(level, pos);
-            if (r != null) direction = r.inverse(direction);
-        }
-        return original.call(direction, neighbour, level, pos, neighbourPos);
+        CubeRotation r = RotationLookup.get(level, pos);
+        if (r == null) return original.call(direction, neighbour, level, pos, neighbourPos);
+        // Connections (wire sides, fences, stairs) and support checks are worked out in the block's own
+        // frame, so the properties it stores match the rotated model it renders with.
+        LocalNeighbourView view = new LocalNeighbourView(level, pos.immutable(), r);
+        try { return original.call(r.inverse(direction), neighbour, view.accessor(), pos, view.local(neighbourPos)); }
+        catch (ClassCastException concreteLevelRequired) { return original.call(direction, neighbour, level, pos, neighbourPos); }
     }
+    /** The cell whose signal query is already in its local frame; direct signals often delegate to getSignal. */
+    @Unique private static final ThreadLocal<BlockPos> gravityapi$signalling = new ThreadLocal<>();
     @WrapMethod(method = {"getSignal", "getDirectSignal"})
     private int gravityapi$signal(BlockGetter level, BlockPos pos, Direction direction, Operation<Integer> original) {
         CubeRotation r = RotationLookup.get(level, pos);
-        return original.call(level, pos, r == null ? direction : r.inverse(direction));
+        BlockPos previous = gravityapi$signalling.get();
+        if (r == null || pos.equals(previous)) return original.call(level, pos, direction);
+        gravityapi$signalling.set(pos);
+        try { return original.call(level, pos, r.inverse(direction)); }
+        finally { if (previous == null) gravityapi$signalling.remove(); else gravityapi$signalling.set(previous); }
     }
     @WrapMethod(method = "use")
     private InteractionResult gravityapi$use(Level level, Player player, InteractionHand hand, BlockHitResult hit, Operation<InteractionResult> original) {

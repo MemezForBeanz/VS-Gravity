@@ -19,12 +19,21 @@ import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
 import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import net.memezforbeanz.gravityapi.api.GravityChangerAPI;
 import net.memezforbeanz.gravityapi.api.GravityDirection;
+import net.memezforbeanz.gravityapi.api.GravityFields;
 import net.memezforbeanz.gravityapi.capabilities.GravityCapabilityImpl;
+import net.memezforbeanz.gravityapi.capabilities.GravityFrameState;
+import net.memezforbeanz.gravityapi.collision.CapsuleCollider;
+import net.memezforbeanz.gravityapi.collision.CapsuleSweepResult;
+import net.memezforbeanz.gravityapi.collision.CollisionObstacle;
+import net.memezforbeanz.gravityapi.collision.MinecraftObstacleCollector;
+import net.memezforbeanz.gravityapi.collision.Vec3d;
 import net.memezforbeanz.gravityapi.compat.vs2.ShipCollisionDebug;
 import net.memezforbeanz.gravityapi.compat.vs2.VS2Helper;
 import net.memezforbeanz.gravityapi.compat.vs2.VS2Integration;
 import net.memezforbeanz.gravityapi.config.GravityConfig;
+import net.memezforbeanz.gravityapi.platform.PlatformHooks;
 import net.memezforbeanz.gravityapi.util.RotationUtil;
+import net.memezforbeanz.gravityapi.util.VelocityFrames;
 import net.memezforbeanz.gravityapi.util.ShipIntersectionCache;
 
 import net.minecraft.core.BlockPos;
@@ -156,7 +165,22 @@ public abstract class EntityMixin implements ShipIntersectionCache {
     
     @Shadow
     public float fallDistance;
-    
+
+    @Shadow
+    public abstract EntityDimensions getDimensions(Pose pose);
+
+    @Shadow
+    protected abstract void onInsideBlock(BlockState state);
+
+    @Shadow
+    public abstract boolean isInWater();
+
+    @Shadow
+    public abstract boolean isInLava();
+
+    @Shadow
+    public abstract boolean isPassenger();
+
 	@Inject(method = "tick", at = @At("HEAD"))
 	private void tick(CallbackInfo ci)
 	{
@@ -168,70 +192,63 @@ public abstract class EntityMixin implements ShipIntersectionCache {
 	}
 
 	/**
-	 * Ground-stick for ship gravity: after a move, an entity resting on the deck (probed in
-	 * ship space) has its downward velocity clamped and onGround forced. Vanilla's onGround fails
-	 * on tilted ship geometry once the entity sinks slightly.
+	 * Post-move ground & ship-anchor sync for capsule-collided entities.
+	 * Sets {@code onGround}, clamps downward local velocity when grounded, and maintains a
+	 * shipyard-space idle foot anchor so stationary entities do not drift on spinning ships.
 	 */
 	@Inject(method = "Lnet/minecraft/world/entity/Entity;move(Lnet/minecraft/world/entity/MoverType;Lnet/minecraft/world/phys/Vec3;)V", at = @At("RETURN"))
-	private void inject_shipGroundStick(net.minecraft.world.entity.MoverType type, Vec3 movement, CallbackInfo ci) {
+	private void inject_afterMove_capsuleGround(net.minecraft.world.entity.MoverType type, Vec3 movement, CallbackInfo ci) {
 		Entity self = (Entity) (Object) this;
-		// Strict check: a normal-gravity player brushing a hull must not be shoved along ship-up
-		if (!GravityChangerAPI.isShipGravityPhysics(self)) {
-			// Ship-locked gravity lined up with the world axes (an unrotated planetoid) takes the
-			// cardinal physics, but VS2 must still carry the entity with the ship: its own standing
-			// check only knows world-down
+		if (!GravityChangerAPI.useCapsuleCollision(self)) {
 			if (GravityChangerAPI.getGravityDirectionVec(self).isShipAnchored()) {
 				VS2Helper.markStandingOnShip(self);
 			}
 			return;
 		}
 
-		// Keep VS2's EntityDragger tracking the entity on every move, not only when the deck probe
-		// hits (VS2 refreshes this in the collision code we skip)
-		boolean dragged = VS2Helper.markStandingOnShip(self);
-
-		GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
-		Vec3 worldDown = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, -1.0D, 0.0D));
-		// deltaMovement is in the gravity frame; skip while rising so jumps aren't cancelled
-		Vec3 dm = self.getDeltaMovement();
-		if (ShipCollisionDebug.shouldLog(self) && self instanceof Player) {
-			ShipCollisionDebug.log("[tick] {} t={} og={} supported={} pen={} dMove={} pos={} gravity={} anchored={} local={} strength={} override={} noGrav={} yaw={}",
-					self.level().isClientSide() ? "C" : "S", self.level().getGameTime(), self.onGround(),
-					VS2Helper.isSupportedByShipDeck(self, worldDown, 0.2D),
-					String.format("%.4f", VS2Helper.getShipDeckPenetration(self, 0.5D)), dm, self.position(), gravityDirection,
-					gravityDirection.isShipAnchored(), gravityDirection.getShipLocalVector(),
-					String.format("%.4f", GravityChangerAPI.getGravityStrength(self)),
-					GravityChangerAPI.isGravityStrengthOverridden(self), self.isNoGravity(),
-					String.format("%.2f", self.getYRot()));
+		GravityFrameState state = GravityChangerAPI.getFrameState(self);
+		if (state == null) {
+			return;
 		}
-		if (dm.y <= 0.0D && VS2Helper.isSupportedByShipDeck(self, worldDown, 0.2D)) {
-			if (dm.y < 0.0D) {
-				self.setDeltaMovement(dm.x, 0.0D, dm.z);
-			}
-			self.setOnGround(true);
-			self.fallDistance = 0.0F;
 
-			// Depenetration: push feet that sank into the deck back out along ship-up, capped per tick
-			// at the probe depth
-			double penetration = VS2Helper.getShipDeckPenetration(self, 0.5D);
-			if (penetration > 1.0E-6D) {
-				// The entity's up in the ship frame: under the hull that is ship-down
-				Vec3 shipUp = VS2Helper.getShipLocalUpInWorld(self);
-				if (shipUp != null) {
-					double correction = Math.min(penetration, 0.5D);
-					self.setPos(self.position().add(shipUp.scale(correction)));
-					if (ShipCollisionDebug.shouldLog(self) && self instanceof Player) {
-						ShipCollisionDebug.log("[groundstick] {} depenetrate {} (of {}) along shipUp={}",
-								self.level().isClientSide() ? "C" : "S",
-								String.format("%.4f", correction), String.format("%.4f", penetration), shipUp);
+		if (state.isCapsuleGrounded()) {
+			Vec3 dm = self.getDeltaMovement();
+			if (dm.y <= 0.0D) {
+				if (dm.y < 0.0D) {
+					self.setDeltaMovement(dm.x, 0.0D, dm.z);
+				}
+				self.setOnGround(true);
+				self.fallDistance = 0.0F;
+			}
+
+			// Shipyard idle anchor: pin stationary feet on rotating ships (stand down in liquids/flight/motion)
+			Object groundShip = state.getCapsuleGroundShip();
+			boolean flying = self instanceof Player player && player.getAbilities().flying;
+			boolean movingLaterally = (dm.x * dm.x + dm.z * dm.z) > 2.25E-4D
+					|| (movement.x * movement.x + movement.z * movement.z) > 2.25E-4D;
+			if (groundShip != null && !flying && !self.isInWater() && !self.isInLava()
+					&& !self.isPassenger() && !movingLaterally && dm.y <= 0.0D) {
+				if (state.getIdleAnchorShip() == groundShip && state.getIdleAnchorShipFeet() != null) {
+					Vec3 expectedWorld = VS2Helper.shipToWorldPositionOfShip(groundShip, state.getIdleAnchorShipFeet());
+					if (expectedWorld != null && expectedWorld.distanceToSqr(self.position()) < 0.09D) {
+						self.setPos(expectedWorld);
+					} else {
+						Vec3 freshLocal = VS2Helper.worldToShipPositionOfShip(groundShip, self.position());
+						if (freshLocal != null) {
+							state.setIdleAnchor(groundShip, freshLocal);
+						}
+					}
+				} else {
+					Vec3 localFeet = VS2Helper.worldToShipPositionOfShip(groundShip, self.position());
+					if (localFeet != null) {
+						state.setIdleAnchor(groundShip, localFeet);
 					}
 				}
+			} else {
+				state.clearIdleAnchor();
 			}
-
-			if (ShipCollisionDebug.shouldLog(self) && self instanceof Player) {
-				ShipCollisionDebug.log("[groundstick] {} supported -> onGround=true, clamped dMove={} dragged={}",
-						self.level().isClientSide() ? "C" : "S", self.getDeltaMovement(), dragged);
-			}
+		} else {
+			state.clearIdleAnchor();
 		}
 	}
     
@@ -239,11 +256,18 @@ public abstract class EntityMixin implements ShipIntersectionCache {
     private AABB wrapOperation_canChangeIntoPose_getBoundingBox(EntityDimensions dimensions, Vec3 pos, Operation<AABB> original) {
     	Entity self = (Entity) (Object) this;
 
-    	// Arbitrary (VS ship) gravity and DOWN keep the vanilla hitbox; only other cardinals transform it
-    	boolean isArbitrary = GravityChangerAPI.isArbitraryGravity(self);
-    	Direction gravityDirection = GravityChangerAPI.getGravityDirection(self);
+    	if (GravityChangerAPI.useCapsuleCollision(self)) {
+    		GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
+    		Vec3 frameUp = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 1.0D, 0.0D)).normalize();
+    		return MinecraftObstacleCollector.makeCapsuleEnvelope(pos, frameUp, dimensions.width, dimensions.height);
+    	}
 
-    	if (isArbitrary || gravityDirection == Direction.DOWN) {
+    	// Fallback when capsuleCollision config is disabled or at plain DOWN
+    	if (GravityChangerAPI.isArbitraryGravity(self)) {
+    		return original.call(dimensions, pos);
+    	}
+    	Direction gravityDirection = GravityChangerAPI.getGravityDirection(self);
+    	if (gravityDirection == Direction.DOWN) {
     		return original.call(dimensions, pos);
     	}
 
@@ -254,13 +278,32 @@ public abstract class EntityMixin implements ShipIntersectionCache {
     	}
     	return transformedBox.move(pos);
     }
-    
+
+    @Inject(method = "canEnterPose", at = @At("HEAD"), cancellable = true)
+    private void inject_canEnterPose_capsule(Pose pose, CallbackInfoReturnable<Boolean> cir) {
+        Entity self = (Entity) (Object) this;
+        if (!GravityChangerAPI.useCapsuleCollision(self)) {
+            return;
+        }
+        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
+        Vec3 frameUp = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 1.0D, 0.0D)).normalize();
+        EntityDimensions dims = this.getDimensions(pose);
+        cir.setReturnValue(MinecraftObstacleCollector.fits(self, this.position(), frameUp, dims.width, dims.height));
+    }
+
     @Inject(method = "getBoundingBoxForPose", at = @At("RETURN"), cancellable = true)
     private void getBoundingBoxForPose(Pose pose, CallbackInfoReturnable<AABB> cir)
     {
         Entity self = (Entity) (Object) this;
 
-        // Arbitrary (VS ship) gravity keeps the vanilla hitbox
+        if (GravityChangerAPI.useCapsuleCollision(self)) {
+            GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
+            Vec3 frameUp = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 1.0D, 0.0D)).normalize();
+            EntityDimensions dims = this.getDimensions(pose);
+            cir.setReturnValue(MinecraftObstacleCollector.makeCapsuleEnvelope(this.position(), frameUp, dims.width, dims.height));
+            return;
+        }
+
         if (GravityChangerAPI.isArbitraryGravity(self)) return;
 
         Direction gravityDirection = GravityChangerAPI.getGravityDirection(self);
@@ -282,7 +325,7 @@ public abstract class EntityMixin implements ShipIntersectionCache {
     private void inject_getRotationVector(CallbackInfoReturnable<Vec3> cir) {
         Entity self = (Entity) (Object) this;
         if (net.memezforbeanz.gravityapi.placement.PlacementFrame.inputs(self) != null) return;
-        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
+        GravityDirection gravityDirection = GravityChangerAPI.getAuthoritativeGravityDirection(self);
         Vec3 view = cir.getReturnValue();
         // A free fall's tilt turns the view; the crosshair follows it (world = playerToWorld(tilt * v))
         org.joml.Quaternionf tilt = self instanceof Player ? GravityChangerAPI.getVisualTilt(self, 1.0f) : null;
@@ -308,11 +351,18 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         // Players only: a mob's tilt (a flying mob leaning into a field) is cosmetic
         org.joml.Quaternionf tilt = (Object) this instanceof Player
             ? GravityChangerAPI.getVisualTilt((Entity) (Object) this, 1.0f) : null;
-        if (tilt == null) {
-            return input;
+        if (tilt != null) {
+            org.joml.Vector3f tilted = tilt.transform(new org.joml.Vector3f((float) input.x, (float) input.y, (float) input.z));
+            input = new Vec3(tilted.x, tilted.y, tilted.z);
         }
-        org.joml.Vector3f tilted = tilt.transform(new org.joml.Vector3f((float) input.x, (float) input.y, (float) input.z));
-        return new Vec3(tilted.x, tilted.y, tilted.z);
+        // Cap after the view tilt, so input and momentum are compared in the same local gravity plane.
+        Entity self = (Entity) (Object) this;
+        if (self instanceof net.minecraft.world.entity.LivingEntity living && !living.isFallFlying()
+                && net.memezforbeanz.gravityapi.api.Atmosphere.dryAirborne(self)) {
+            input = net.memezforbeanz.gravityapi.atmosphere.AtmospherePhysics.capInput(self.getDeltaMovement(), input,
+                    net.memezforbeanz.gravityapi.config.GravityServerConfig.vacuumAirControlCap());
+        }
+        return input;
     }
     
     @Inject(
@@ -342,7 +392,7 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         cancellable = true
     )
     private void inject_getEyePos(CallbackInfoReturnable<Vec3> cir) {
-        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
+        GravityDirection gravityDirection = GravityChangerAPI.getAuthoritativeGravityDirection((Entity) (Object) this);
         if (gravityDirection.equals(GravityDirection.DOWN)) return;
 
         cir.setReturnValue(RotationUtil.vecPlayerToWorld(new Vec3(0.0D, this.eyeHeight, 0.0D), gravityDirection).add(this.position));
@@ -354,7 +404,7 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         cancellable = true
     )
     private void inject_getCameraPosVec(float tickDelta, CallbackInfoReturnable<Vec3> cir) {
-        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
+        GravityDirection gravityDirection = GravityChangerAPI.getAuthoritativeGravityDirection((Entity) (Object) this);
         if (gravityDirection.equals(GravityDirection.DOWN)) return;
 
         Vec3 vec3d = RotationUtil.vecPlayerToWorld(new Vec3(0.0D, this.eyeHeight, 0.0D), gravityDirection);
@@ -385,30 +435,43 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         argsOnly = true
     )
     private Vec3 modify_move_Vec3d_0_0(Vec3 vec3d) {
-        // Arbitrary (VS ship) gravity: move along the ship's down
-        if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
-            GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
+        Entity self = (Entity) (Object) this;
+        if (VelocityFrames.worldPhysics(self)) return vec3d;
+        if (GravityChangerAPI.useCapsuleCollision(self) || GravityChangerAPI.isArbitraryGravity(self)) {
+            GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
             Vec3 world = gravityDirection.vecPlayerToWorld(vec3d);
-            Entity self = (Entity) (Object) this;
+            // Anti-creep resting pin for capsule entities standing idle on tilted surfaces
+            if (GravityChangerAPI.useCapsuleCollision(self)) {
+                GravityFrameState state = GravityChangerAPI.getFrameState(self);
+                if (state != null && state.isCapsuleFrameGrounded() && state.getCapsuleFrameGroundNormal() != null
+                        && !self.isInWater() && !self.isInLava() && !self.isPassenger()
+                        && !(self instanceof Player player && player.getAbilities().flying)
+                        && vec3d.y <= 0.0D && (vec3d.x * vec3d.x + vec3d.z * vec3d.z) < 1.0E-4D) {
+                    Vec3d pinned = CapsuleCollider.applyRestingPin(
+                            MinecraftObstacleCollector.toVec3d(world),
+                            MinecraftObstacleCollector.toVec3d(state.getCapsuleFrameGroundNormal()),
+                            0.15D
+                    );
+                    world = MinecraftObstacleCollector.toMcVec(pinned);
+                }
+            }
             if (self instanceof Player && ShipCollisionDebug.shouldLog(self)) {
-                net.memezforbeanz.gravityapi.capabilities.GravityCapabilityImpl cap = GravityChangerAPI.getGravityComponent(self);
-                ShipCollisionDebug.log("[move] {} og={} posY={} dMove={} | localMove={} -> worldMove={} (arb={} inField={})",
+                GravityCapabilityImpl cap = GravityChangerAPI.getGravityComponent(self);
+                ShipCollisionDebug.log("[move] {} og={} posY={} dMove={} | localMove={} -> worldMove={} (capsule={} arb={})",
                         self.level().isClientSide() ? "C" : "S", self.onGround(),
                         String.format("%.4f", self.getY()), self.getDeltaMovement(), vec3d, world,
-                        cap.getArbitraryGravityDirection() != null, cap.isInGravityGeneratorField());
+                        cap.useCapsuleCollision(), cap.getArbitraryGravityDirection() != null);
             }
             return world;
         }
 
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection((Entity) (Object) this);
+        Direction gravityDirection = GravityChangerAPI.getGravityDirection(self);
         if (gravityDirection == Direction.DOWN) {
             return vec3d;
         }
 
-        if(!((Entity) (Object) this instanceof Player)) {
-            return RotationUtil.vecEntityToWorld(vec3d, gravityDirection);
-        }
-
+        // The player frame for every entity: velocity is stored in it and the post-collision conversions
+        // use it (the old non-player vecEntityToWorld mirrored X under UP gravity)
         return RotationUtil.vecPlayerToWorld(vec3d, gravityDirection);
     }
 
@@ -424,13 +487,13 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         argsOnly = true
     )
     private Vec3 modify_move_Vec3d_0_1(Vec3 vec3d) {
-        // Arbitrary gravity: back to local coords
-        if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
-            GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
-            return gravityDirection.vecWorldToPlayer(vec3d);
+        Entity self = (Entity) (Object) this;
+        if (VelocityFrames.worldPhysics(self)) return vec3d;
+        if (GravityChangerAPI.useCapsuleCollision(self) || GravityChangerAPI.isArbitraryGravity(self)) {
+            return GravityChangerAPI.getGravityDirectionVec(self).vecWorldToPlayer(vec3d);
         }
 
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection((Entity) (Object) this);
+        Direction gravityDirection = GravityChangerAPI.getGravityDirection(self);
         if (gravityDirection == Direction.DOWN) {
             return vec3d;
         }
@@ -449,13 +512,13 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         ordinal = 1
     )
     private Vec3 modify_move_Vec3d_1(Vec3 vec3d) {
-        // Arbitrary gravity: collide result to local coords
-        if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
-            GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
-            return gravityDirection.vecWorldToPlayer(vec3d);
+        Entity self = (Entity) (Object) this;
+        if (VelocityFrames.worldPhysics(self)) return vec3d;
+        if (GravityChangerAPI.useCapsuleCollision(self) || GravityChangerAPI.isArbitraryGravity(self)) {
+            return GravityChangerAPI.getGravityDirectionVec(self).vecWorldToPlayer(vec3d);
         }
 
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection((Entity) (Object) this);
+        Direction gravityDirection = GravityChangerAPI.getGravityDirection(self);
         if (gravityDirection == Direction.DOWN) {
             return vec3d;
         }
@@ -469,36 +532,88 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         cancellable = true
     )
     private void inject_getLandingPos(CallbackInfoReturnable<BlockPos> cir) {
-        // Arbitrary gravity: ground detection along the arbitrary direction
-        if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
-            GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec((Entity) (Object) this);
-            BlockPos blockPos = BlockPos.containing(gravityDirection.vecPlayerToWorld(new Vec3(0.0D, -0.20000000298023224D, 0.0D)).add(this.position));
-            cir.setReturnValue(blockPos);
-            return;
-        }
+        Entity self = (Entity) (Object) this;
+        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
+        if (gravityDirection.equals(GravityDirection.DOWN)) return;
 
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection((Entity) (Object) this);
-        if (gravityDirection == Direction.DOWN) return;
-
-        BlockPos blockPos = BlockPos.containing(RotationUtil.vecPlayerToWorld(new Vec3(0.0D, -0.20000000298023224D, 0.0D), gravityDirection).add(this.position));
+        BlockPos blockPos = BlockPos.containing(
+                gravityDirection.vecPlayerToWorld(new Vec3(0.0D, -0.20000000298023224D, 0.0D)).add(this.position)
+        );
         cir.setReturnValue(blockPos);
     }
 
     /**
-     * Run all of {@code Entity.collide} (main sweep, step-up and settle) in ship space for entities
-     * with active ship gravity. Vanilla's world-axis step-up probes are diagonal on a tilted ship and
-     * carried entities through walls.
-     * <p>Entity-vs-entity collisions (boats, shulkers) are skipped for these entities.
+     * Unified capsule collision for all non-DOWN gravity (cardinal, arbitrary, and VS2 ships).
+     * Resolves world terrain, every intersecting VS2 ship (in shipyard space), and solid entities
+     * in a single rotation-invariant pass.
      */
     @Inject(method = "collide", at = @At("HEAD"), cancellable = true)
-    private void inject_collide_shipGravity(Vec3 movement, CallbackInfoReturnable<Vec3> cir) {
+    private void inject_collide_capsuleOrShip(Vec3 movement, CallbackInfoReturnable<Vec3> cir) {
         Entity self = (Entity) (Object) this;
+        if (GravityChangerAPI.useCapsuleCollision(self)) {
+            GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
+            Vec3 frameUp = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 1.0D, 0.0D)).normalize();
+
+            Vec3 fieldUp = frameUp;
+            Vec3 fieldAccel = GravityFields.fieldAcceleration(self.level(), self.position());
+            if (fieldAccel != null && fieldAccel.lengthSqr() > 1.0E-8) {
+                fieldUp = fieldAccel.scale(-1.0D).normalize();
+            }
+
+            GravityFrameState state = GravityChangerAPI.getFrameState(self);
+            boolean wasFrameGrounded = state != null ? state.isCapsuleFrameGrounded() : self.onGround();
+            double stepHeight = PlatformHooks.stepHeight(self);
+
+            List<CollisionObstacle> obstacles = MinecraftObstacleCollector.collect(
+                    self, self.level(), self.position(), movement, frameUp,
+                    self.getBbWidth(), self.getBbHeight(), stepHeight, true
+            );
+
+            CapsuleSweepResult res = CapsuleCollider.collide(
+                    MinecraftObstacleCollector.toVec3d(self.position()),
+                    MinecraftObstacleCollector.toVec3d(movement),
+                    MinecraftObstacleCollector.toVec3d(frameUp),
+                    MinecraftObstacleCollector.toVec3d(fieldUp),
+                    self.getBbWidth(),
+                    self.getBbHeight(),
+                    stepHeight,
+                    wasFrameGrounded,
+                    obstacles
+            );
+
+            if (state != null) {
+                state.updateCollisionResult(
+                        res.grounded(),
+                        res.frameGrounded(),
+                        res.groundNormal() != null ? MinecraftObstacleCollector.toMcVec(res.groundNormal()) : null,
+                        res.frameGroundNormal() != null ? MinecraftObstacleCollector.toMcVec(res.frameGroundNormal()) : null,
+                        res.groundShip()
+                );
+            }
+
+            if (VS2Integration.isVS2Loaded()) {
+                if (res.groundShip() != null) {
+                    VS2Helper.markStandingOnShip(self, res.groundShip());
+                } else if (gravityDirection.isShipAnchored()) {
+                    VS2Helper.markStandingOnShip(self, gravityDirection.getAnchorShip());
+                }
+            }
+
+            Vec3 resolved = MinecraftObstacleCollector.toMcVec(res.movement());
+            if (ShipCollisionDebug.shouldLog(self) && self instanceof Player) {
+                ShipCollisionDebug.log("[capsule] {} worldMove={} -> resolved={} grounded={} frameGrounded={} ship={}",
+                        self.level().isClientSide() ? "C" : "S", movement, resolved,
+                        res.grounded(), res.frameGrounded(), res.groundShip() != null);
+            }
+            cir.setReturnValue(resolved);
+            return;
+        }
+
+        // Legacy ship-gravity path when capsuleCollision config is explicitly disabled
         if (!GravityChangerAPI.isShipGravityPhysics(self)) {
             return;
         }
 
-        // Ship blocks first (shipyard space), then world terrain (world space). The two never overlap:
-        // world block collisions don't contain ship shapes.
         Vec3 afterShip = collideOnShipFull(self, movement);
         Vec3 result = collideOnTerrain(self, afterShip != null ? afterShip : movement);
 
@@ -786,6 +901,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         ordinal = 0
     )
     private Vec3 modify_adjustMovementForCollisions_Vec3d_0(Vec3 vec3d) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (VelocityFrames.worldPhysics((Entity) (Object) this)) return vec3d;
         // Arbitrary gravity: no transformation (ship collision handles it)
         if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
             return vec3d;
@@ -807,8 +924,9 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         cancellable = true
     )
     private void inject_adjustMovementForCollisions(CallbackInfoReturnable<Vec3> cir) {
-        // Arbitrary gravity: no transformation (ship collision handles it)
-        if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
+        Entity self = (Entity) (Object) this;
+        if (VelocityFrames.worldPhysics(self)) return;
+        if (GravityChangerAPI.useCapsuleCollision(self) || GravityChangerAPI.isArbitraryGravity(self)) {
             return;
         }
 
@@ -828,6 +946,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
             )
     )
     private AABB redirect_adjustMovementForCollisions_stretch_1(AABB instance, double x, double y, double z, Operation<AABB> original) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (VelocityFrames.worldPhysics((Entity) (Object) this)) return original.call(instance, x, y, z);
         // Arbitrary gravity: skipped
         if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
             return original.call(instance, x, y, z);
@@ -852,6 +972,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
             )
         )
     private Vec3 redirect_adjustMovementForCollisions_offset_0(Vec3 rotate) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (VelocityFrames.worldPhysics((Entity) (Object) this)) return rotate;
         // Arbitrary gravity: skipped
         if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) {
             return rotate;
@@ -872,12 +994,13 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         argsOnly = true
     )
     private static Vec3 modify_adjustMovementForCollisions_Vec3d_0(Vec3 vec3d, Entity entity) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (entity != null && VelocityFrames.worldPhysics(entity)) return vec3d;
         if (entity == null) {
             return vec3d;
         }
         
-        // Arbitrary gravity: skipped
-        if (GravityChangerAPI.isArbitraryGravity(entity)) {
+        if (GravityChangerAPI.useCapsuleCollision(entity) || GravityChangerAPI.isArbitraryGravity(entity)) {
             return vec3d;
         }
 
@@ -896,10 +1019,11 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         cancellable = true
     )
     private static void inject_adjustMovementForCollisions(Entity entity, Vec3 movement, AABB entityBoundingBox, Level world, List<VoxelShape> collisions, CallbackInfoReturnable<Vec3> cir) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (entity != null && VelocityFrames.worldPhysics(entity)) return;
         if (entity == null) return;
         
-        // Arbitrary gravity: skipped
-        if (GravityChangerAPI.isArbitraryGravity(entity)) {
+        if (GravityChangerAPI.useCapsuleCollision(entity) || GravityChangerAPI.isArbitraryGravity(entity)) {
             return;
         }
 
@@ -918,6 +1042,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         )
     )
     private static Vec3 redirect_adjustMovementForCollisions_adjustMovementForCollisions_0(Vec3 movement, AABB entityBoundingBox, List<VoxelShape> collisions, Entity entity) {
+        // World-physics projectiles have no gravity frame (VelocityFrames.worldPhysics)
+        if (entity != null && VelocityFrames.worldPhysics(entity)) return collideWithShapes(movement, entityBoundingBox, collisions);
         if (entity == null) {
             return collideWithShapes(movement, entityBoundingBox, collisions);
         }
@@ -1023,6 +1149,38 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         return worldResult;
     }
 
+    @Inject(method = "isInWall", at = @At("HEAD"), cancellable = true)
+    private void inject_isInWall_capsule(CallbackInfoReturnable<Boolean> cir) {
+        Entity self = (Entity) (Object) this;
+        if (!GravityChangerAPI.useCapsuleCollision(self)) {
+            return;
+        }
+        if (this.noPhysics) {
+            cir.setReturnValue(false);
+            return;
+        }
+        cir.setReturnValue(MinecraftObstacleCollector.isEyeInWall(self));
+    }
+
+    @Inject(method = "checkInsideBlocks", at = @At("HEAD"), cancellable = true)
+    private void inject_checkInsideBlocks_capsule(CallbackInfo ci) {
+        Entity self = (Entity) (Object) this;
+        if (!GravityChangerAPI.useCapsuleCollision(self)) {
+            return;
+        }
+        ci.cancel();
+        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
+        Vec3 frameUp = gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 1.0D, 0.0D)).normalize();
+        for (BlockPos pos : MinecraftObstacleCollector.collectOverlappingWorldBlocks(self, frameUp)) {
+            if (!this.level.hasChunkAt(pos)) {
+                continue;
+            }
+            BlockState blockState = this.level.getBlockState(pos);
+            blockState.entityInside(this.level, pos, self);
+            this.onInsideBlock(blockState);
+        }
+    }
+
     @WrapOperation(
         method = "isInWall",
         at = @At(
@@ -1053,17 +1211,12 @@ public abstract class EntityMixin implements ShipIntersectionCache {
     )
     private double redirect_getHorizontalFacing_getYaw_0(double rotation) {
         Entity this_ = (Entity) (Object) this;
-        
-        if (GravityChangerAPI.isArbitraryGravity(this_)) {
+        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(this_);
+        if (gravityDirection.equals(GravityDirection.DOWN)) {
             return rotation;
         }
-        
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection(this_);
-        if (gravityDirection == Direction.DOWN) {
-            return rotation;
-        }
-
-        return RotationUtil.rotPlayerToWorld((float) rotation, this.getXRot(), gravityDirection).x;
+        Vec3 worldLook = gravityDirection.vecPlayerToWorld(RotationUtil.rotToVec((float) rotation, this.getXRot()));
+        return Math.toDegrees(Math.atan2(-worldLook.x, worldLook.z));
     }
     
     @Inject(
@@ -1072,21 +1225,23 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         cancellable = true
     )
     private void inject_spawnSprintingParticles(CallbackInfo ci) {
-        if (GravityChangerAPI.isArbitraryGravity((Entity) (Object) this)) return;
-
-        Direction gravityDirection = GravityChangerAPI.getGravityDirection((Entity) (Object) this);
-        if (gravityDirection == Direction.DOWN) return;
+        Entity self = (Entity) (Object) this;
+        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(self);
+        if (gravityDirection.equals(GravityDirection.DOWN)) return;
 
         ci.cancel();
-        
-        Vec3 floorPos = this.position().subtract(RotationUtil.vecPlayerToWorld(new Vec3(0.0D, 0.20000000298023224D, 0.0D), gravityDirection));
 
+        Vec3 floorPos = this.position().subtract(gravityDirection.vecPlayerToWorld(new Vec3(0.0D, 0.20000000298023224D, 0.0D)));
         BlockPos blockPos = BlockPos.containing(floorPos);
         BlockState blockState = this.level.getBlockState(blockPos);
         if (blockState.getRenderShape() != RenderShape.INVISIBLE) {
-            Vec3 particlePos = this.position().add(RotationUtil.vecPlayerToWorld(new Vec3((this.random.nextDouble() - 0.5D) * (double) this.dimensions.width, 0.1D, (this.random.nextDouble() - 0.5D) * (double) this.dimensions.width), gravityDirection));
-            Vec3 playerVelocity = this.getDeltaMovement();
-            Vec3 particleVelocity = RotationUtil.vecPlayerToWorld(new Vec3(playerVelocity.x * -4.0D, 1.5D, playerVelocity.z * -4.0D), gravityDirection);
+            Vec3 particlePos = this.position().add(gravityDirection.vecPlayerToWorld(new Vec3(
+                    (this.random.nextDouble() - 0.5D) * (double) this.dimensions.width,
+                    0.1D,
+                    (this.random.nextDouble() - 0.5D) * (double) this.dimensions.width
+            )));
+            Vec3 playerVelocity = VelocityFrames.isLocal(self) ? this.getDeltaMovement() : VelocityFrames.toLocal(self, this.getDeltaMovement());
+            Vec3 particleVelocity = gravityDirection.vecPlayerToWorld(new Vec3(playerVelocity.x * -4.0D, 1.5D, playerVelocity.z * -4.0D));
             this.level.addParticle(new BlockParticleOption(ParticleTypes.BLOCK, blockState), particlePos.x, particlePos.y, particlePos.z, particleVelocity.x, particleVelocity.y, particleVelocity.z);
         }
     }
@@ -1127,7 +1282,9 @@ public abstract class EntityMixin implements ShipIntersectionCache {
                         dx *= 0.05000000074505806D;
                         dz *= 0.05000000074505806D;
                         if (!this.isVehicle()) {
-                            this.push(-dx, 0.0D, -dz);
+                            // Computed in this entity's gravity plane; push takes the field's frame
+                            Vec3 push = VelocityFrames.localInFieldFrame((Entity) (Object) this, new Vec3(-dx, 0.0D, -dz));
+                            this.push(push.x, push.y, push.z);
                         }
                     }
                 }
@@ -1151,7 +1308,8 @@ public abstract class EntityMixin implements ShipIntersectionCache {
                         dx *= 0.05000000074505806D;
                         dz *= 0.05000000074505806D;
                         if (!entity.isVehicle()) {
-                            entity.push(dx, 0.0D, dz);
+                            Vec3 push = VelocityFrames.localInFieldFrame(entity, new Vec3(dx, 0.0D, dz));
+                            entity.push(push.x, push.y, push.z);
                         }
                     }
                 }

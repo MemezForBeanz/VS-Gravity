@@ -36,7 +36,9 @@ public abstract class ProjectileMixin {
                                                 float divergence, CallbackInfo ci) {
         GravityDirection gravity = GravityChangerAPI.getGravityDirectionVec(shooter);
         Quaternionf tilt = GravityChangerAPI.getVisualTilt(shooter, 1.0f);
-        if (gravity.equals(GravityDirection.DOWN) && tilt == null) {
+        // Vanilla inherits the raw field: fine only while it is world space (not mid-tick in another frame)
+        if (gravity.equals(GravityDirection.DOWN) && tilt == null
+                && net.memezforbeanz.gravityapi.util.VelocityFrames.worldVelocity(shooter).equals(shooter.getDeltaMovement())) {
             return;
         }
         float toRadians = (float) Math.PI / 180F;
@@ -48,7 +50,9 @@ public abstract class ProjectileMixin {
         }
         Vec3 direction = gravity.vecPlayerToWorld(look);
         this.shoot(direction.x, direction.y, direction.z, speed, divergence);
-        Vec3 motion = shooter.getDeltaMovement();
+        // The shooter's velocity in its current gravity frame, whichever frame its field is held in
+        Vec3 motion = net.memezforbeanz.gravityapi.util.VelocityFrames.toLocal(shooter,
+                net.memezforbeanz.gravityapi.util.VelocityFrames.worldVelocity(shooter));
         Vec3 inherited = gravity.vecPlayerToWorld(new Vec3(motion.x, shooter.onGround() ? 0.0D : motion.y, motion.z));
         Projectile self = (Projectile) (Object) this;
         self.setDeltaMovement(self.getDeltaMovement().add(inherited));
