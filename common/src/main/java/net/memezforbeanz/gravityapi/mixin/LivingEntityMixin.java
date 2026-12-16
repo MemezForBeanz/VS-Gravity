@@ -536,6 +536,8 @@ public abstract class LivingEntityMixin extends Entity {
     
     @ModifyVariable(method = "Lnet/minecraft/world/entity/LivingEntity;calculateFallDamage(FF)I", at = @At("HEAD"), ordinal = 0, argsOnly = true)
     private float diminishFallDamage(float value) {
+        // Vacuum distance already represents impact energy at the actual gravity strength.
+        if (net.memezforbeanz.gravityapi.api.Atmosphere.isVacuum(this) && !isInWater() && !isInLava()) return value;
         return value * (float) Math.sqrt(GravityChangerAPI.getGravityStrength(this));
     }
 }

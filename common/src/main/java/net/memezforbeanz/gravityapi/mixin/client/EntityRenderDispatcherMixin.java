@@ -2,6 +2,8 @@ package net.memezforbeanz.gravityapi.mixin.client;
 
 import org.joml.Quaternionf;
 import org.spongepowered.asm.mixin.Final;
+import com.llamalad7.mixinextras.injector.wrapoperation.Operation;
+import com.llamalad7.mixinextras.injector.wrapoperation.WrapOperation;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.injection.At;
@@ -46,23 +48,80 @@ public abstract class EntityRenderDispatcherMixin {
     @Shadow
     private static void shadowVertex(PoseStack.Pose entry, VertexConsumer vertices, float alpha, float x, float y, float z, float u, float v) {}
     
-    @Inject(
+    /**
+     * The gravity rotation, pushed and popped around the entity renderer's own call. VS2 renders ship-space
+     * entities (minecarts on ships) by popping the pose vanilla pushed just before this call and re-translating
+     * from the camera; a pose of ours pushed earlier would be the one it pops, leaving vanilla's camera-relative
+     * shipyard translation under its world one (the entity drawn far away). Wrapping the call runs after VS2's
+     * transform, so ship-space entities turn within the ship.
+     */
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    @WrapOperation(
         method = "Lnet/minecraft/client/renderer/entity/EntityRenderDispatcher;render(Lnet/minecraft/world/entity/Entity;DDDFFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V",
         at = @At(
             value = "INVOKE",
-            target = "Lcom/mojang/blaze3d/vertex/PoseStack;translate(DDD)V",
-            ordinal = 0,
-            shift = At.Shift.AFTER
+            target = "Lnet/minecraft/client/renderer/entity/EntityRenderer;render(Lnet/minecraft/world/entity/Entity;FFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V"
         )
     )
-    private void inject_render_0(Entity entity, double x, double y, double z, float yaw, float tickDelta, PoseStack matrices, MultiBufferSource vertexConsumers, int light, CallbackInfo ci) {
-        if (!(entity instanceof Projectile) && !(entity instanceof ExperienceOrb) && EntityTags.allowGravityTransformationInRendering(entity)) {
-            GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(entity);
-            if (!this.shouldRenderShadow) return;
-            
-            matrices.pushPose();
-            RotationAnimation animation = GravityChangerAPI.getRotationAnimation(entity);
-            if (animation == null) {
+    private void gravityapi$renderInGravityFrame(net.minecraft.client.renderer.entity.EntityRenderer renderer, Entity entity, float yaw, float tickDelta,
+                                                 PoseStack matrices, MultiBufferSource vertexConsumers, int light, Operation<Void> original) {
+        // shouldRenderShadow is false for inventory-screen previews, which stay unrotated
+        if (entity instanceof Projectile || entity instanceof ExperienceOrb || !EntityTags.allowGravityTransformationInRendering(entity)
+                || !this.shouldRenderShadow) {
+            original.call(renderer, entity, yaw, tickDelta, matrices, vertexConsumers, light);
+            return;
+        }
+        if (entity instanceof net.minecraft.world.entity.vehicle.AbstractMinecart cart) {
+            // A cart on a wall, ceiling or underside rail looks like the rail, never like its gravity: vanilla's
+            // renderer runs in the rail's plane (facing, slope tilt and track snap exactly as vanilla) and the
+            // result is turned onto the rail.
+            BlockPos[] rail = new BlockPos[1];
+            net.memezforbeanz.gravityapi.placement.CubeRotation r = net.memezforbeanz.gravityapi.rotation.CartFrame.railRotation(cart, rail);
+            if (r == null && rail[0] != null) {
+                // An ordinary rail in its grid: plain vanilla, no gravity rotation (or its animation) on the model
+                original.call(renderer, entity, yaw, tickDelta, matrices, vertexConsumers, light);
+                return;
+            }
+            if (r != null) {
+                matrices.pushPose();
+                try {
+                    matrices.mulPose(r.quaternion());
+                    net.memezforbeanz.gravityapi.rotation.CartFrame.run(cart, rail[0], r, cart.level().getBlockState(rail[0]),
+                            () -> original.call(renderer, entity, yaw, tickDelta, matrices, vertexConsumers, light));
+                } finally {
+                    matrices.popPose();
+                }
+                return;
+            }
+        }
+        GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(entity);
+        RotationAnimation animation = GravityChangerAPI.getRotationAnimation(entity);
+        Entity vehicle = entity.getVehicle();
+        Quaternionf riderBody = null;
+        if (vehicle instanceof net.minecraft.world.entity.vehicle.AbstractMinecart
+                && net.memezforbeanz.gravityapi.compat.vs2.VS2Integration.isVS2Loaded()) {
+            // The rider's body turns with the same smooth riding frame as its camera (not the cart's gravity, which
+            // switches in one step at a rail change). VS2 already turns a ship-space vehicle's rider by the ship's
+            // rotation, so that is taken back out of the world-space frame.
+            var gravity = GravityChangerAPI.getGravityComponentEarly(entity);
+            Quaternionf riding = gravity == null ? null : gravity.riderCameraRotation(tickDelta);
+            Quaternionf ship = net.memezforbeanz.gravityapi.compat.vs2.VS2RenderSeat.renderRotation(vehicle);
+            if (riding != null) {
+                riderBody = (ship != null ? riding.mul(ship) : riding).conjugate();
+            } else if (ship != null) {
+                gravityDirection = GravityChangerAPI.getGravityDirectionVec(vehicle);
+                animation = null;
+            }
+        }
+        if (entity instanceof net.minecraft.world.entity.vehicle.AbstractMinecart && net.memezforbeanz.gravityapi.util.CartDebug.due(entity)) {
+            net.memezforbeanz.gravityapi.util.CartDebug.log(entity, "render", "gravity={} cardinal={} animation={}", gravityDirection,
+                    GravityChangerAPI.getGravityDirection(entity), GravityChangerAPI.getRotationAnimation(entity) != null);
+        }
+        matrices.pushPose();
+        try {
+            if (riderBody != null) {
+                matrices.mulPose(riderBody);
+            } else if (animation == null) {
                 // No animation, use direct quaternion from gravity direction
                 if (!gravityDirection.equals(GravityDirection.DOWN)) {
                     matrices.mulPose(new Quaternionf(gravityDirection.getWorldToPlayerRotation()).conjugate());
@@ -82,25 +141,12 @@ public abstract class EntityRenderDispatcherMixin {
                 matrices.mulPose(tilt);
                 matrices.translate(0, -halfHeight, 0);
             }
-        }
-    }
-    
-    @Inject(
-        method = "Lnet/minecraft/client/renderer/entity/EntityRenderDispatcher;render(Lnet/minecraft/world/entity/Entity;DDDFFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V",
-        at = @At(
-            value = "INVOKE",
-            target = "Lcom/mojang/blaze3d/vertex/PoseStack;translate(DDD)V",
-            ordinal = 1
-        )
-    )
-    private void inject_render_1(Entity entity, double x, double y, double z, float yaw, float tickDelta, PoseStack matrices, MultiBufferSource vertexConsumers, int light, CallbackInfo ci) {
-        if (!(entity instanceof Projectile) && !(entity instanceof ExperienceOrb) && EntityTags.allowGravityTransformationInRendering(entity)) {
-            if (!this.shouldRenderShadow) return;
-            
+            original.call(renderer, entity, yaw, tickDelta, matrices, vertexConsumers, light);
+        } finally {
             matrices.popPose();
         }
     }
-    
+
     @Inject(
         method = "Lnet/minecraft/client/renderer/entity/EntityRenderDispatcher;render(Lnet/minecraft/world/entity/Entity;DDDFFLcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/MultiBufferSource;I)V",
         at = @At(

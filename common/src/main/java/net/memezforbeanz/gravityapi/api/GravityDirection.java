@@ -113,6 +113,19 @@ public class GravityDirection {
         return direction;
     }
 
+    /**
+     * An arbitrary direction with an explicit player frame (its world-to-player rotation): for a frame carried
+     * continuously from tick to tick, whose twist about down must not jump as {@link #fromVector}'s basis would.
+     */
+    public static GravityDirection fromFrame(Quaternionf worldToPlayer) {
+        Quaternionf playerToWorld = new Quaternionf(worldToPlayer).conjugate();
+        org.joml.Vector3f down = playerToWorld.transform(new org.joml.Vector3f(0, -1, 0));
+        GravityDirection direction = new GravityDirection(new Vec3(down.x, down.y, down.z), true);
+        direction.rotationQuaternion = new Quaternionf(worldToPlayer).normalize();
+        direction.inverseRotationQuaternion = new Quaternionf(direction.rotationQuaternion).conjugate();
+        return direction;
+    }
+
     /** World-to-player rotation of a ship-local direction under the ship rotation {@code shipToWorld}. */
     public static Quaternionf shipLockedWorldToPlayer(Vec3 shipLocal, Quaterniond shipToWorld) {
         Quaternionf shipToPlayer = new GravityDirection(shipLocal, false).getWorldToPlayerRotation();

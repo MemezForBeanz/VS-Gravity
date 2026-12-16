@@ -57,8 +57,11 @@ public abstract class CameraMixin {
         RotationAnimation animation = GravityChangerAPI.getRotationAnimation(focusedEntity);
         boolean animating = animation != null && animation.isInAnimation();
 
-        // If gravity is exactly down and nothing is easing back, use default behavior
-        if (gravityDirection.equals(GravityDirection.DOWN) && !animating) {
+        var gravity = GravityChangerAPI.getGravityComponentEarly(focusedEntity);
+        boolean riding = gravity != null && gravity.riderCameraRotation(tickDelta) != null;
+        // If gravity is exactly down and nothing is easing back, use default behavior (a minecart rider's frame
+        // carries its own twist even when its down is world down)
+        if (gravityDirection.equals(GravityDirection.DOWN) && !animating && !riding) {
             original.call(this, x, y, z);
             return;
         }
@@ -98,8 +101,10 @@ public abstract class CameraMixin {
             GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(this.entity);
 
             // Normal gravity returns early, unless a field free fall is tilting the view
+            var gravity = GravityChangerAPI.getGravityComponentEarly(this.entity);
             if (gravityDirection.equals(GravityDirection.DOWN)
-                    && GravityChangerAPI.getVisualTilt(this.entity, 1.0f) == null) {
+                    && GravityChangerAPI.getVisualTilt(this.entity, 1.0f) == null
+                    && (gravity == null || gravity.riderCameraRotation(1.0f) == null)) {
                 return;
             }
 

@@ -9,10 +9,14 @@
     "compat.ACEntityMixin",
     "compat.CosmosGravityProcedureMixin",
     "compat.MutantEndermanMixin",
-    "rotation.RotationSnapshotMixin"
+    "compat.CreateTrackItemMixin",
+    "rotation.RotationSnapshotMixin",
+    "rotation.RotationWireConnectMixin",
+    "rotation.RotationMinecartForgeMixin"
   ],
   "client": [
     "client.ScreenEffectRendererMixin",
+    "compat.CreateTrackOutlineMixin",
     "client.RotationBlockRenderMixin",
     "client.EmbeddiumContextMixin",
     "client.EmbeddiumWorldSliceMixin",

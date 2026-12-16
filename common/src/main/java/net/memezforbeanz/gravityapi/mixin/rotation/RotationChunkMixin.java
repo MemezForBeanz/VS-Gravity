@@ -43,7 +43,11 @@ public abstract class RotationChunkMixin implements RotationChunk {
         if (scope != null && scope.pos().equals(pos) && scope.level() == ((LevelChunk) (Object) this).getLevel())
             gravityapi$storage.set(pos, scope.rotation(), true);
         else if (!gravityapi$storage.isEmpty() && previous.getBlock() != state.getBlock()
-                && !gravityapi$storage.acceptExpected(pos, state.getBlock())) gravityapi$storage.set(pos, null, true);
+                && !gravityapi$storage.acceptExpected(pos, state.getBlock())) {
+            // The old block's onRemove runs after this write; it still needs the frame it was in.
+            RotationRemoval.remember(((LevelChunk) (Object) this).getLevel(), pos, gravityapi$storage.get(pos));
+            gravityapi$storage.set(pos, null, true);
+        }
         return previous;
     }
 }

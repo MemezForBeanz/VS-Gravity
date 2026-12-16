@@ -70,7 +70,11 @@ public abstract class GravityChangerAPI {
     }
 
     public static double getGravityStrength(Entity entity) {
-        return getGravityComponent(entity).getCurrGravityStrength();
+        double strength = getGravityComponent(entity).getCurrGravityStrength();
+        if (entity instanceof net.minecraft.world.entity.LivingEntity && !isPlanetGravitySuppressed(entity) && Atmosphere.isVacuum(entity)) {
+            strength *= net.memezforbeanz.gravityapi.atmosphere.AtmosphereCompat.livingGravity(entity);
+        }
+        return strength;
     }
     
     /**
@@ -129,7 +133,7 @@ public abstract class GravityChangerAPI {
 
     /**
      * Whether planet mods (Ad Astra, Cosmic Horizons) must not add their gravity: a strength
-     * override holds, or a projectile is inside a gravity field (which is its only gravity).
+     * override holds, or a projectile is inside a gravity field.
      */
     public static boolean isPlanetGravitySuppressed(Entity entity) {
         return isGravityStrengthOverridden(entity)

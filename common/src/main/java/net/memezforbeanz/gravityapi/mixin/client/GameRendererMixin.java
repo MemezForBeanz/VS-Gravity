@@ -43,6 +43,11 @@ public abstract class GameRendererMixin {
     @Inject(method = "renderLevel", at = @At("HEAD"))
     private void gravityapi$prepare(float partialTick, long finishNanos, PoseStack viewStack, CallbackInfo ci) {
         gravityapi$rotation = null;
+        gravityapi$heartbeat();
+        if (this.minecraft.player != null && this.minecraft.player.getVehicle() instanceof net.minecraft.world.entity.vehicle.AbstractMinecart
+                && net.memezforbeanz.gravityapi.compat.vs2.VS2Integration.isVS2Loaded()) {
+            net.memezforbeanz.gravityapi.compat.vs2.VS2RenderSeat.place(this.minecraft.player, partialTick);
+        }
         Entity focusedEntity = this.mainCamera.getEntity();
         if (focusedEntity == null) return;
         GravityDirection gravityDirection = GravityChangerAPI.getGravityDirectionVec(focusedEntity);
@@ -50,8 +55,11 @@ public abstract class GameRendererMixin {
 
         // Only override vanilla when gravity is not down (either cardinal or arbitrary)
         // A field free fall's visual tilt counts too: it starts from normal (DOWN) gravity
+        var gravity = GravityChangerAPI.getGravityComponentEarly(focusedEntity);
+        // A minecart rider's frame carries its own twist, even when its down is world down
         boolean hasNonDownGravity = !gravityDirection.equals(GravityDirection.DOWN)
-                || GravityChangerAPI.getVisualTilt(focusedEntity, partialTick) != null;
+                || GravityChangerAPI.getVisualTilt(focusedEntity, partialTick) != null
+                || (gravity != null && gravity.riderCameraRotation(partialTick) != null);
         boolean hasAnimation = animation != null && animation.isInAnimation();
 
         if (!hasNonDownGravity && !hasAnimation && !GravityCameraState.hasCachedRotation()) {
@@ -89,6 +97,22 @@ public abstract class GameRendererMixin {
         }
         viewStack.mulPose(gravityapi$rotation);
     }
+
+	/** TEMPORARY: wall-clock rider heartbeat, independent of entity ticking (the frozen-rider report). */
+	@Unique private static long gravityapi$lastBeat;
+	@Unique
+	private void gravityapi$heartbeat() {
+		long now = System.currentTimeMillis();
+		if (now - gravityapi$lastBeat < 2000 || this.minecraft.player == null) return;
+		gravityapi$lastBeat = now;
+		var player = this.minecraft.player;
+		Entity vehicle = player.getVehicle();
+		if (vehicle == null) return;
+		org.slf4j.LoggerFactory.getLogger("VSG-heartbeat").info(
+				"[VSG-heartbeat] paused={} playerTicks={} vehicle=#{} vehicleTicks={} vehicleRemoved={} vehicleHasPlayer={} vehiclePos={} gravity={}",
+				this.minecraft.isPaused(), player.tickCount, vehicle.getId(), vehicle.tickCount, vehicle.isRemoved(),
+				vehicle.hasPassenger(player), vehicle.position(), GravityChangerAPI.getGravityDirectionVec(player));
+	}
 
 	@Shadow
 	private void bobHurt(PoseStack p_109118_, float p_109119_) {

@@ -19,6 +19,7 @@ public final class GravityNetwork {
     private static final ResourceLocation ROTATIONS = id("rotations");
     private static final ResourceLocation GRAVITY = id("gravity");
     private static final ResourceLocation SYNC_STATE = id("sync_state");
+    private static final ResourceLocation ATMOSPHERE = id("atmosphere");
     private static final ResourceLocation PLATING = id("plating");
     private static ResourceLocation id(String path) { return new ResourceLocation("gravityapi", path); }
 
@@ -36,11 +37,13 @@ public final class GravityNetwork {
     // Keep client handlers behind a class only initialized in the client environment.
     private static final class ClientReceivers {
         static void register() {
+            receiver(NetworkManager.s2c(), ATMOSPHERE, UpdateAtmospherePacket::new, UpdateAtmospherePacket::handle);
             receiver(NetworkManager.s2c(), ROTATIONS, RotationSync::new, RotationSync::handle);
             receiver(NetworkManager.s2c(), GRAVITY, UpdateGravityCapabilityPacket::new, UpdateGravityCapabilityPacket.Handler::onMessage);
         }
     }
     private static ResourceLocation encode(Object message, FriendlyByteBuf buf) {
+        if (message instanceof UpdateAtmospherePacket packet) { packet.encode(buf); return ATMOSPHERE; }
         if (message instanceof RotationSync packet) { packet.encode(buf); return ROTATIONS; }
         if (message instanceof UpdateGravityCapabilityPacket packet) { packet.encode(buf); return GRAVITY; }
         if (message instanceof UpdateGravitySyncStatePacket packet) { packet.encode(buf); return SYNC_STATE; }

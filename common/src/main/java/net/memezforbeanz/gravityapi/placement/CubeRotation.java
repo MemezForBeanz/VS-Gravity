@@ -40,6 +40,11 @@ public record CubeRotation(Direction x, Direction y, Direction z) {
 
     public int index() { return ROTATIONS.indexOf(this); }
     public static CubeRotation byIndex(int index) { return index >= 0 && index < 24 ? ROTATIONS.get(index) : null; }
+    /** The rotation about UP that vanilla's {@link net.minecraft.world.level.block.Rotation} applies to states. */
+    public static CubeRotation of(net.minecraft.world.level.block.Rotation rotation) {
+        return new CubeRotation(rotation.rotate(Direction.EAST), Direction.UP, rotation.rotate(Direction.SOUTH));
+    }
+
     public boolean isIdentity() { return x == Direction.EAST && y == Direction.UP && z == Direction.SOUTH; }
     public CubeRotation inverse() { return new CubeRotation(inverse(Direction.EAST), inverse(Direction.UP), inverse(Direction.SOUTH)); }
     public CubeRotation compose(CubeRotation other) { return new CubeRotation(apply(other.x), apply(other.y), apply(other.z)); }

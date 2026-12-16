@@ -113,6 +113,48 @@ implementation of these classes.
 VS2 integration is reflection-based: none of this requires Valkyrien Skies to be installed —
 without it, generators simply work in world space.
 
+## Vacuum physics
+
+Air is independent of gravity fields. Unknown dimensions (including the vanilla overworld,
+nether and end) have air by default. Server config `vacuumDimensions` and
+`forcedAirDimensions` accept dimension ids; forced air wins over dimension vacuum policy.
+`vacuumAirControlCap` defaults to 0.3 blocks/tick. It caps only added airborne input along
+its direction, preserving existing momentum, braking and turning.
+
+`Atmosphere.isVacuum(Entity)` uses a server cache refreshed every four ticks and invalidated
+on teleports/dimension changes. Only the owning player receives the environmental flag;
+its client uses that flag for predicted movement. `Atmosphere.isVacuum(Level, Vec3)` queries
+an uncached world-space position. `Atmosphere.registerProvider(AtmosphereProvider)` accepts
+providers returning `Atmosphere.Result.AIR`, `VACUUM` or `UNKNOWN`. Providers run in registration
+order (first known result wins). Resolution is verified breathable volume, providers,
+configured dimension policy, optional mod dimension policy, then air. Register providers
+during mod initialization, and describe ambient air rather than suits or personal oxygen.
+
+Soft integrations resolve their reflection once and disable themselves on API failure:
+Ad Astra uses dimension/position `OxygenApi` queries, Cosmos recognizes only explicit `space`
+dimensions, and Beyond Oxygen checks unbreathable dimensions plus hermetic areas with air
+and transform-aware containment. Cosmos and Beyond Oxygen are enabled only on Forge.
+Beyond Oxygen bubbles are deliberately skipped: residual radius and lingering saturation
+cannot reliably establish active oxygen production. A future successful-machine-tick hook
+can publish active volumes through a provider. Beyond Oxygen rooms are checked every cache
+refresh against existing areas because moving ship areas can escape a static spatial index.
+
+Dry airborne living entities, items, XP, falling blocks, TNT, arrows and throwables retain
+momentum in vacuum; ground friction, fluid behavior and collision/bounce operations remain
+vanilla. Living entities retain sub-0.003 motion. Fall distance is replaced with downward
+impact speed squared divided by twice scaled vanilla gravity, in the gravity frame; zero
+gravity contributes no equivalent fall height. Server-player impacts use movement-packet
+displacement, retaining the preceding descent on a clipped landing step. Ad Astra/Cosmos
+planet movement yields to VS-Gravity in vacuum, as it does for strength overrides, so those
+mods cannot bypass travel hooks or compensate for damping that is no longer present.
+Vacuum movement therefore uses VS-Gravity's configured/field gravity strength.
+
+Elytra travel retains vanilla aerodynamics for now. Powered hurting projectiles, boats,
+off-rail minecarts and custom travel overrides are follow-ups; this feature does not remove
+their drag. Projectile aiming samples positional atmosphere for arrows/throwables; custom
+water inertia is retained. Validate mod-specific movement replacements in gameplay before
+assuming they use the covered vanilla paths.
+
 ## Releasing (maintainers)
 
 Releases are published by the `Publish` GitHub Action when a `v*` tag is pushed. It uploads to

@@ -79,6 +79,33 @@ public class VS2Helper {
         }
     }
 
+    /** World velocity in blocks/tick, including rotation about the ship's centre of mass. */
+    public static Vec3 surfaceVelocity(Entity entity, BlockPos surface) {
+        Level level = entity.level();
+        Vec3 down = net.memezforbeanz.gravityapi.util.VelocityFrames.toWorld(entity, new Vec3(0, -1, 0));
+        AABB box = entity.getBoundingBox();
+        double extent = (Math.abs(down.x) * box.getXsize() + Math.abs(down.y) * box.getYsize() + Math.abs(down.z) * box.getZsize()) * 0.5;
+        Vec3 contact = box.getCenter().add(down.scale(extent));
+        Object ship = getShipAtBlock(level, surface);
+        // VS2's world-space collision path may leave the fall-damage position in world space.
+        // Require actual deck support, rather than treating any intersecting ship as a surface.
+        if (ship == null && level.getBlockState(surface).isAir() && isSupportedByShipDeck(entity, down, 0.2)) {
+            ship = getShipEntityIsOn(entity);
+        }
+        if (ship == null) return Vec3.ZERO;
+        try {
+            org.joml.Vector3dc linear = (org.joml.Vector3dc) cachedMethod(ship.getClass(), "getVelocity").invoke(ship);
+            org.joml.Vector3dc omega = (org.joml.Vector3dc) cachedMethod(ship.getClass(), "getOmega").invoke(ship);
+            Object transform = cachedMethod(ship.getClass(), "getTransform").invoke(ship);
+            org.joml.Vector3dc centre = (org.joml.Vector3dc) cachedMethod(transform.getClass(), "getPositionInWorld").invoke(transform);
+            org.joml.Vector3d velocity = new org.joml.Vector3d(omega).cross(
+                    new org.joml.Vector3d(contact.x, contact.y, contact.z).sub(centre)).add(linear).mul(0.05);
+            return new Vec3(velocity.x, velocity.y, velocity.z);
+        } catch (ReflectiveOperationException | ClassCastException e) {
+            return Vec3.ZERO;
+        }
+    }
+
     /**
      * Get the ship ID that an entity is standing on
      */

@@ -276,6 +276,8 @@ public class GravityCapabilityImpl implements IGravityCapability {
         applyGravityChange();
 
         tickFieldFreeFall();
+        debugStuck();
+        debugRider();
         
         if (!entity.level().isClientSide()) {
             if (needsSync) {
@@ -522,13 +524,38 @@ public class GravityCapabilityImpl implements IGravityCapability {
         
         Entity vehicle = entity.getVehicle();
         if (vehicle != null) {
-            currGravityDirection = GravityChangerAPI.getGravityDirection(vehicle);
+            // A minecart's rider takes its whole frame (not just its cardinal, which left a stale tilted direction
+            // from before mounting driving the camera). A vehicle living in a VS2 shipyard has its gravity in the
+            // ship's grid: the world-space rider needs it through the ship's rotation.
+            if (vehicle instanceof net.minecraft.world.entity.vehicle.AbstractMinecart) {
+                // Turn toward the cart's frame a few degrees a tick (as free fall does), carrying the frame by the hinge
+                // between the two downs: its twist never jumps, so the view turns with the surface and nothing else
+                riderCameraFrom = getCurrentGravityDirection();
+                GravityDirection cartFrame = riderFrame(vehicle);
+                GravityDirection seat = turnToward(riderCameraFrom, cartFrame, RIDER_TURN_RADIANS);
+                followCartHeading(vehicle, seat, cartFrame);
+                currGravityDirection = seat.getNearestDirection();
+                // Always held as an arbitrary frame while seated (see applyGravityChange): reaching a cardinal must
+                // not run the "leaving arbitrary gravity" flip
+                arbitraryGravityDirection = seat;
+                isCameraOnlyGravity = false;
+                // Field effects issued before mounting must not fire on dismount
+                delayApplyDirEffect = null;
+            } else {
+                currGravityDirection = GravityChangerAPI.getGravityDirection(vehicle);
+            }
             currGravityStrength = GravityChangerAPI.getGravityStrength(vehicle);
             // Riding: no field free fall
             clearPendingFieldState();
             freeFallPull = null;
         }
         else {
+            riderCameraFrom = null;
+            lastCartWorldPos = null;
+            lastCartAxisYaw = Float.NaN;
+            pendingCartYaw = 0;
+            lastCartPitch = Float.NaN;
+            pendingCartPitch = 0;
             currGravityDirection = baseGravityDirection;
             currGravityStrength = baseGravityStrength;
             currGravityStrength *= GravityConfig.gravityStrengthMultiplier.get();
@@ -538,13 +565,15 @@ public class GravityCapabilityImpl implements IGravityCapability {
             
             isFiringUpdateEvent = true;
             try {
+                // In a ship's gravity (a ship field, a gravity-producing ship) an anchor points in that ship's frame
+                GravityDirection shipFrame = prevArbitraryGravityDirection != null && prevArbitraryGravityDirection.isShipAnchored()
+                        ? prevArbitraryGravityDirection : lingerArbitrary != null && lingerArbitrary.isShipAnchored() ? lingerArbitrary : null;
                 for (ItemStack handSlot : entity.getHandSlots()) {
                     Item item = handSlot.getItem();
                     if (item instanceof GravityAnchorItem anchorItem) {
-                        this.applyGravityDirectionEffect(
-                            anchorItem.direction,
-                            null, 1000000
-                        );
+                        GravityDirection shipAnchor = anchorInShip(anchorItem.direction, shipFrame);
+                        if (shipAnchor != null) this.applyGravityDirectionEffect(shipAnchor, null, 1000000);
+                        else this.applyGravityDirectionEffect(anchorItem.direction, null, 1000000);
                     }
                 }
 
@@ -567,66 +596,78 @@ public class GravityCapabilityImpl implements IGravityCapability {
                 // Before the non-living early-out: items and minecarts feel the target gravity too
                 resolveStrengthOverride();
 
-                if (!(entity instanceof LivingEntity livingEntity)) {
-                    // Non-living entities never free-fall
+                if (entity instanceof net.minecraft.world.entity.projectile.Projectile) {
+                    // Projectiles keep their own field handling: no effects, no free fall, no linger
                     clearPendingFieldState();
                     return;
                 }
+                if (!(entity instanceof LivingEntity livingEntity)) {
+                    // Other non-living entities never free-fall, but take direction effects and go on to the linger
+                    // and sync below. One living in a VS2 shipyard (a minecart on a ship) is already in ship space:
+                    // world-space pulls (fields) would turn it by the ship twice, so only its rail's gravity applies.
+                    GravityDirEffect fieldPull = null;
+                    if (inShipyard()) {
+                        // Generator camera-only gravity and plating are world-space: they don't apply here. A field's
+                        // pull is re-expressed in the ship's grid below (the entity lives in ship coordinates).
+                        fieldPull = delayApplyDirEffect;
+                        delayApplyDirEffect = null;
+                        currGravityDirection = baseGravityDirection;
+                        arbitraryGravityDirection = null;
+                        isCameraOnlyGravity = false;
+                        currentEffectPriority = Double.MIN_VALUE;
+                        lingerDirection = baseGravityDirection;
+                        lingerArbitrary = null;
+                        lingerCameraOnly = false;
+                    }
+                    if (fieldPull != null && !fieldPull.isCameraOnly()) applyInShipGrid(fieldPull);
+                    Direction debugRail = railTicks > 0 ? railDirection : null;
+                    if (railTicks > 0 && railDirection != null) {
+                        // A rail owns its cart: above any field, so a field can't flip it off the track. It holds for a
+                        // few updates (an attach settle runs one mid-tick), so one tick between rails is no gap.
+                        // Exact: the turn limiter would leave a rail facing against the field's pull halfway between
+                        applyGravityDirectionEffect(GravityDirection.fromDirection(railDirection), RotationParameters.getDefault(), RAIL_PRIORITY, false);
+                        railTicks--;
+                    }
+                    applyDelayedDirectionEffect();
+                    if (entity instanceof net.minecraft.world.entity.vehicle.AbstractMinecart) {
+                        net.memezforbeanz.gravityapi.util.CartDebug.log(entity, "update", "shipyard={} rail={} curr={} arbitrary={} cameraOnly={} prio={}",
+                                inShipyard(), debugRail, currGravityDirection, arbitraryGravityDirection, isCameraOnlyGravity, currentEffectPriority);
+                    }
+                    clearPendingFieldState();
+                } else {
                 
-                for (GravityDirectionMobEffect dirEffect : GravityDirectionMobEffect.EFFECT_MAP.values()) {
-                    MobEffectInstance effectInstance = livingEntity.getEffect(dirEffect);
-                    if (effectInstance != null) {
-                        int amplifier = effectInstance.getAmplifier();
+                    for (GravityDirectionMobEffect dirEffect : GravityDirectionMobEffect.EFFECT_MAP.values()) {
+                        MobEffectInstance effectInstance = livingEntity.getEffect(dirEffect);
+                        if (effectInstance != null) {
+                            int amplifier = effectInstance.getAmplifier();
                         
-                        this.applyGravityDirectionEffect(
-                            dirEffect.gravityDirection,
-                            null,
-                            amplifier + 1.0
-                        );
+                            this.applyGravityDirectionEffect(
+                                dirEffect.gravityDirection,
+                                null,
+                                amplifier + 1.0
+                            );
+                        }
                     }
-                }
-                if (entity instanceof LivingEntity living) {
-                    if (living.hasEffect(GravityMobEffects.INVERT.get())) {
-                        this.applyGravityDirectionEffect(
-                        		this.getCurrGravityDirection().getOpposite(),
-                            null, 5
-                        );
+                    if (entity instanceof LivingEntity living) {
+                        if (living.hasEffect(GravityMobEffects.INVERT.get())) {
+                            this.applyGravityDirectionEffect(
+                            		this.getCurrGravityDirection().getOpposite(),
+                                null, 5
+                            );
+                        }
                     }
-                }
-                if (entity instanceof LivingEntity living) {
-                	GravityMobEffects.INCREASE.get().apply(living, this);
-                    GravityMobEffects.DECREASE.get().apply(living, this);
-                    GravityMobEffects.REVERSE.get().apply(living, this);
-                }
+                    if (entity instanceof LivingEntity living) {
+                    	GravityMobEffects.INCREASE.get().apply(living, this);
+                        GravityMobEffects.DECREASE.get().apply(living, this);
+                        GravityMobEffects.REVERSE.get().apply(living, this);
+                    }
 
 
-                if (delayApplyDirEffect != null) {
-                    if (delayApplyDirEffect.isCameraOnly()) {
-                        // Camera-only: direction stays DOWN, only the arbitrary direction is set
-                        applyCameraOnlyGravityEffect(
-                            delayApplyDirEffect.arbitraryDirection(),
-                            delayApplyDirEffect.rotationParameters(),
-                            delayApplyDirEffect.priority()
-                        );
-                    } else if (delayApplyDirEffect.arbitraryDirection() != null) {
-                        // Already limited (or deliberately not) when issued
-                        applyGravityDirectionEffect(
-                            delayApplyDirEffect.arbitraryDirection(),
-                            delayApplyDirEffect.rotationParameters(),
-                            delayApplyDirEffect.priority(),
-                            false
-                        );
-                    } else {
-                        applyGravityDirectionEffect(
-                            delayApplyDirEffect.direction(),
-                            delayApplyDirEffect.rotationParameters(), delayApplyDirEffect.priority()
-                        );
-                    }
-                    delayApplyDirEffect = null;
+                    applyDelayedDirectionEffect();
+                    currGravityStrength *= delayApplyStrengthEffect;
+                    delayApplyStrengthEffect = 1.0;
+                    resolveFieldFreeFall();
                 }
-                currGravityStrength *= delayApplyStrengthEffect;
-                delayApplyStrengthEffect = 1.0;
-                resolveFieldFreeFall();
             }
             finally {
                 isFiringUpdateEvent = false;
@@ -823,6 +864,41 @@ public class GravityCapabilityImpl implements IGravityCapability {
     private static final float TILT_APPROACH = 0.15f;
     /** Tilt turned back per tick when a free fall ends without a flip (about half a second). */
     private static final float TILT_RELEASE_RADIANS = (float) Math.toRadians(18);
+
+    // TEMPORARY: where a minecart's rider is, against where its seat should be
+    private void debugRider() {
+        if (!(entity instanceof Player) || !(entity.getVehicle() instanceof net.minecraft.world.entity.vehicle.AbstractMinecart cart)) return;
+        if (entity.tickCount % 40 != 0) return;
+        Vec3 cartWorld = cart.position();
+        Object ship = VS2Integration.isVS2Loaded() ? net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.getShipAtBlock(cart.level(), cart.blockPosition()) : null;
+        if (ship != null) {
+            Vec3 w = net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.shipToWorldPosition(cart.level(), cart.blockPosition(), cart.position());
+            if (w != null) cartWorld = w;
+        }
+        org.slf4j.LoggerFactory.getLogger("VSG-rider").info(
+                "[VSG-rider] {} player={} cartGrid={} cartWorld={} onShip={} cartGravity={} playerGravity={} ridingOffset={}+{} pose={}",
+                entity.level().isClientSide() ? "CLIENT" : "SERVER", entity.position(), cart.position(), cartWorld, ship != null,
+                GravityChangerAPI.getGravityDirectionVec(cart), getCurrentGravityDirection(), cart.getPassengersRidingOffset(),
+                entity.getMyRidingOffset(), entity.getPose());
+    }
+
+    // TEMPORARY: log a non-player entity hanging motionless in the air for 2s (the "trapped in free fall" report)
+    private int debugStuckTicks;
+    private void debugStuck() {
+        if (entity.level().isClientSide() || entity instanceof Player || !(entity instanceof LivingEntity living)) return;
+        boolean hanging = !entity.onGround() && !entity.isPassenger() && !entity.isInWater() && !entity.isNoGravity()
+                && VelocityFrames.worldVelocity(entity).lengthSqr() < 1.0E-4
+                && !(entity instanceof net.minecraft.world.entity.FlyingMob) && !FlyingMobs.isFlying(entity);
+        debugStuckTicks = hanging ? debugStuckTicks + 1 : 0;
+        if (debugStuckTicks == 40 || (debugStuckTicks > 40 && debugStuckTicks % 200 == 0)) {
+            org.slf4j.LoggerFactory.getLogger("VSG-stuck").info(
+                    "[VSG-stuck] {} #{} pos={} curr={} arbitrary={} cameraOnly={} strength={} freeFallPull={} freeFallStrength={} freeFallFace={} "
+                    + "pendingAcc={} prio={} effectiveAi={} immobile={} inField={} vehicle={} ticks={}",
+                    entity.getType().toShortString(), entity.getId(), entity.position(), currGravityDirection, arbitraryGravityDirection,
+                    isCameraOnlyGravity, currGravityStrength, freeFallPull, freeFallStrength, freeFallFace, pendingFreeFallAcceleration,
+                    currentEffectPriority, living.isEffectiveAi(), living.isDeadOrDying(), inGravityGeneratorField, entity.getVehicle(), debugStuckTicks);
+        }
+    }
 
     /** This tick's free-fall acceleration (world space), waiting for travel. */
     @Nullable
@@ -1412,6 +1488,20 @@ public class GravityCapabilityImpl implements IGravityCapability {
         if (currentRotationParameters == null) {
             currentRotationParameters = RotationParameters.getDefault();
         }
+
+        // A minecart's rider turns with its cart a few degrees a tick: crossing between cardinals is just another
+        // small arbitrary turn, never the cardinal flip (its animation and view jump made cart rides jarring)
+        if (entity.getVehicle() instanceof net.minecraft.world.entity.vehicle.AbstractMinecart && arbitraryGravityDirection != null) {
+            if (prevGravityDirection != currGravityDirection || hasArbitraryGravityChanged()) {
+                prevGravityDirection = currGravityDirection;
+                applyArbitraryGravityChange();
+            }
+            prevArbitraryGravityDirection = arbitraryGravityDirection;
+            if (Math.abs(currGravityStrength - prevGravityStrength) > 0.0001) {
+                prevGravityStrength = currGravityStrength;
+            }
+            return;
+        }
         
         boolean cardinalChanged = prevGravityDirection != currGravityDirection;
 
@@ -1522,7 +1612,9 @@ public class GravityCapabilityImpl implements IGravityCapability {
             reexpressVelocity(prevArbitraryGravityDirection, arbitraryGravityDirection, prevNearest != currNearest);
         }
 
-        if (entity.level().isClientSide() && animation != null && prevArbitraryGravityDirection != null) {
+        // A minecart rider's frame already turns smoothly; its camera blends it directly (riderCameraRotation)
+        if (entity.level().isClientSide() && animation != null && prevArbitraryGravityDirection != null
+                && !(entity.getVehicle() instanceof net.minecraft.world.entity.vehicle.AbstractMinecart)) {
             long timeMs = entity.level().getGameTime() * 50;
             animation.startArbitraryRotationAnimation(
                 arbitraryGravityDirection,
@@ -1622,6 +1714,190 @@ public class GravityCapabilityImpl implements IGravityCapability {
      * Only used in {@link GravityChangerAPI#instantlySetClientBaseGravityDirection(Entity, Direction)}
      * Used by ImmPtl.
      */
+    private static final double RAIL_PRIORITY = 200000;
+    private static final int RAIL_HOLD_UPDATES = 5;
+    /** The down of the rail a minecart last rode, in the cart's own block grid (a ship's, in its shipyard). */
+    private @Nullable Direction railDirection;
+    private int railTicks;
+
+    /** A minecart on a rail stands on that rail's surface: its gravity for the next few updates. */
+    public void applyRailGravity(Direction down) {
+        railDirection = down;
+        railTicks = RAIL_HOLD_UPDATES;
+    }
+
+    private static final double RIDER_TURN_RADIANS = Math.toRadians(15);
+
+    /** A frame turned from one down toward another's by at most maxStep, by the hinge between them (no twist). */
+    private static GravityDirection turnToward(GravityDirection from, GravityDirection to, double maxStep) {
+        Vec3 a = from.getVector().normalize(), b = to.getVector().normalize();
+        double angle = Math.acos(Math.max(-1, Math.min(1, a.dot(b))));
+        if (angle < 1.0E-5) return from;
+        Vec3 axis = a.cross(b);
+        if (axis.lengthSqr() < 1.0E-8) axis = Math.abs(a.x) < 0.9 ? a.cross(new Vec3(1, 0, 0)) : a.cross(new Vec3(0, 1, 0));
+        axis = axis.normalize();
+        // Eased: a quarter of what is left each tick (at least 1.5°, at most maxStep), so turns start and settle softly
+        double turn = Math.min(angle, Math.min(maxStep, Math.max(angle * 0.25, Math.toRadians(1.5))));
+        // playerToWorld' = hinge * playerToWorld, so worldToPlayer' = worldToPlayer * hinge^-1
+        Quaternionf hinge = new Quaternionf().rotateAxis((float) turn, (float) axis.x, (float) axis.y, (float) axis.z);
+        return GravityDirection.fromFrame(from.getWorldToPlayerRotation().mul(hinge.conjugate()));
+    }
+
+    /** The riding frame at the start of this tick: the camera blends from it to the current one within the tick. */
+    @Nullable private GravityDirection riderCameraFrom;
+
+    /** A minecart rider's camera rotation, between last tick's riding frame and this one; null when not riding. */
+    @Nullable
+    public Quaternionf riderCameraRotation(float partialTick) {
+        if (riderCameraFrom == null || arbitraryGravityDirection == null
+                || !(entity.getVehicle() instanceof net.minecraft.world.entity.vehicle.AbstractMinecart)) return null;
+        return riderCameraFrom.getWorldToPlayerRotation().slerp(arbitraryGravityDirection.getWorldToPlayerRotation(), partialTick);
+    }
+
+    @Nullable private Vec3 lastCartWorldPos;
+    private float lastCartAxisYaw = Float.NaN;
+    private float pendingCartYaw;
+    private float lastCartPitch = Float.NaN;
+    private float pendingCartPitch;
+
+    /**
+     * The local rider's view follows the cart's turns: how far the line it travels along turned in the riding frame
+     * this tick is added to the view, eased in over a few ticks. Looking aside stays aside relative to the cart; a
+     * reversal is not a turn (the line, not its direction); a stopped cart changes nothing.
+     */
+    private void followCartHeading(Entity vehicle, GravityDirection seat, GravityDirection cartFrame) {
+        if (!entity.level().isClientSide() || !(entity instanceof Player player) || !player.isLocalPlayer()) return;
+        Vec3 pos = vehicle.position();
+        if (VS2Integration.isVS2Loaded()) {
+            Vec3 world = net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.shipToWorldPosition(vehicle.level(), vehicle.blockPosition(), pos);
+            if (world != null) pos = world;
+        }
+        if (lastCartWorldPos != null) {
+            // Measure the travel as if the frame had already caught up with the cart: a face change (the cart's
+            // direction and its down turning together, the frame following over a few ticks) reads as no turn and no
+            // climb; only curves and slopes along the surface move the view
+            Vec3 step = pos.subtract(lastCartWorldPos);
+            Vec3 cartDown = cartFrame.getVector().normalize(), seatDown = seat.getVector().normalize();
+            if (cartDown.dot(seatDown) < 0.99999) {
+                org.joml.Vector3d caught = new org.joml.Quaterniond()
+                        .rotationTo(cartDown.x, cartDown.y, cartDown.z, seatDown.x, seatDown.y, seatDown.z)
+                        .transform(new org.joml.Vector3d(step.x, step.y, step.z));
+                step = new Vec3(caught.x, caught.y, caught.z);
+            }
+            Vec3 local = seat.vecWorldToPlayer(step);
+            // Ignore creeping: tiny client-side steps make a noisy direction
+            if (local.x * local.x + local.z * local.z > 1.0E-3) {
+                float axis = (float) Math.toDegrees(Math.atan2(-local.x, local.z));
+                if (!Float.isNaN(lastCartAxisYaw)) {
+                    float turn = net.minecraft.util.Mth.wrapDegrees(axis - lastCartAxisYaw);
+                    if (turn > 90) turn -= 180;
+                    else if (turn < -90) turn += 180;
+                    pendingCartYaw += turn;
+                }
+                lastCartAxisYaw = axis;
+                // Pitch follows the track's climb, signed for the way the rider faces (a climb ahead is a dip behind)
+                Vec3 facing = Vec3.directionFromRotation(0, entity.getYRot());
+                double along = facing.x * local.x + facing.z * local.z;
+                float climb = (float) Math.toDegrees(Math.atan2(local.y, Math.sqrt(local.x * local.x + local.z * local.z)));
+                if (along < 0) climb = -climb;
+                if (!Float.isNaN(lastCartPitch)) pendingCartPitch += climb - lastCartPitch;
+                lastCartPitch = climb;
+            }
+        }
+        lastCartWorldPos = pos;
+        float yawStep = pendingCartYaw * 0.15f;
+        if (Math.abs(yawStep) > 1.0E-3f) {
+            pendingCartYaw -= yawStep;
+            entity.setYRot(entity.getYRot() + yawStep);
+            if (entity instanceof LivingEntity living) {
+                living.yHeadRot += yawStep;
+                living.yBodyRot += yawStep;
+            }
+        }
+        float pitchStep = pendingCartPitch * 0.15f;
+        if (Math.abs(pitchStep) > 1.0E-3f) {
+            pendingCartPitch -= pitchStep;
+            // Minecraft pitch is positive looking down: climbing raises the view
+            entity.setXRot(net.minecraft.util.Mth.clamp(entity.getXRot() - pitchStep, -90, 90));
+        }
+    }
+
+    /** An anchor's direction in the frame of the ship whose gravity the entity is in; null outside ship gravity. */
+    @Nullable
+    private static GravityDirection anchorInShip(Direction direction, @Nullable GravityDirection shipFrame) {
+        if (shipFrame == null || !VS2Integration.isVS2Loaded()) return null;
+        Object ship = shipFrame.getAnchorShip();
+        org.joml.Quaterniond shipToWorld = ship == null ? null : net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.getPlacementShipRotation(ship);
+        if (shipToWorld == null) return null;
+        return GravityDirection.shipAnchored(shipToWorld, ship, shipFrame.getAnchorShipId(), Vec3.atLowerCornerOf(direction.getNormal()));
+    }
+
+    /** The vehicle's gravity in world space, for its world-space rider. */
+    private static GravityDirection riderFrame(Entity vehicle) {
+        GravityDirection direction = GravityChangerAPI.getGravityDirectionVec(vehicle);
+        if (!VS2Integration.isVS2Loaded()) return direction;
+        Object ship = net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.getShipAtBlock(vehicle.level(), vehicle.blockPosition());
+        org.joml.Quaterniond shipToWorld = ship == null ? null : net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.getPlacementShipRotation(ship);
+        if (shipToWorld == null) return direction;
+        Vec3 grid = direction.getVector();
+        org.joml.Vector3d world = new org.joml.Quaterniond(shipToWorld).transform(new org.joml.Vector3d(grid.x, grid.y, grid.z));
+        return GravityDirection.fromVector(new Vec3(world.x, world.y, world.z));
+    }
+
+    /** A world-space pull, as gravity in the ship grid of an entity that lives in a VS2 shipyard. */
+    private void applyInShipGrid(GravityDirEffect pull) {
+        if (pull.priority() <= currentEffectPriority) return;
+        Object ship = net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.getShipAtBlock(entity.level(), entity.blockPosition());
+        org.joml.Quaterniond shipToWorld = ship == null ? null : net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.getPlacementShipRotation(ship);
+        if (shipToWorld == null) return;
+        Vec3 world = pull.arbitraryDirection() != null ? pull.arbitraryDirection().getVector() : Vec3.atLowerCornerOf(pull.direction().getNormal());
+        org.joml.Vector3d grid = new org.joml.Quaterniond(shipToWorld).conjugate().transform(new org.joml.Vector3d(world.x, world.y, world.z));
+        GravityDirection direction = GravityDirection.fromVector(new Vec3(grid.x, grid.y, grid.z));
+        // Set directly: the general path would anchor it to the ship as if it were world space
+        currentEffectPriority = pull.priority();
+        currGravityDirection = direction.getNearestDirection();
+        arbitraryGravityDirection = direction;
+        if (pull.rotationParameters() != null) currentRotationParameters = pull.rotationParameters();
+    }
+
+    /** The cart left its rails: its gravity goes back to its surroundings at the next update. */
+    public void clearRailGravity() {
+        railTicks = 0;
+    }
+
+    private boolean inShipyard() {
+        return VS2Integration.isVS2Loaded()
+                && net.memezforbeanz.gravityapi.compat.vs2.VS2Helper.getShipAtBlock(entity.level(), entity.blockPosition()) != null;
+    }
+
+    /** The strongest direction effect issued outside the update this tick, applied now. */
+    private void applyDelayedDirectionEffect() {
+        if (delayApplyDirEffect != null) {
+            if (delayApplyDirEffect.isCameraOnly()) {
+                // Camera-only: direction stays DOWN, only the arbitrary direction is set
+                applyCameraOnlyGravityEffect(
+                    delayApplyDirEffect.arbitraryDirection(),
+                    delayApplyDirEffect.rotationParameters(),
+                    delayApplyDirEffect.priority()
+                );
+            } else if (delayApplyDirEffect.arbitraryDirection() != null) {
+                // Already limited (or deliberately not) when issued
+                applyGravityDirectionEffect(
+                    delayApplyDirEffect.arbitraryDirection(),
+                    delayApplyDirEffect.rotationParameters(),
+                    delayApplyDirEffect.priority(),
+                    false
+                );
+            } else {
+                applyGravityDirectionEffect(
+                    delayApplyDirEffect.direction(),
+                    delayApplyDirEffect.rotationParameters(), delayApplyDirEffect.priority()
+                );
+            }
+            delayApplyDirEffect = null;
+        }
+    }
+
     public void forceApplyGravityChange() {
         prevGravityDirection = currGravityDirection;
         prevGravityStrength = currGravityStrength;
@@ -1639,8 +1915,11 @@ public class GravityCapabilityImpl implements IGravityCapability {
         if (entity.level().isClientSide() || !canChangeGravity()) {
             return;
         }
+        GravityDirection from = velocityFrame(currGravityDirection, arbitraryGravityDirection);
         updateGravityStatus(false);
         reanchorArbitraryToShipRotation();
+        // No flip, but the velocity (and a scope's remembered frame) still moves to the new frame, keeping world momentum
+        reexpressVelocity(from, velocityFrame(currGravityDirection, arbitraryGravityDirection), true);
         forceApplyGravityChange();
         consumeVisualTilt();
         needsSync = true;

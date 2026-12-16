@@ -309,11 +309,18 @@ public abstract class EntityMixin implements ShipIntersectionCache {
         // Players only: a mob's tilt (a flying mob leaning into a field) is cosmetic
         org.joml.Quaternionf tilt = (Object) this instanceof Player
             ? GravityChangerAPI.getVisualTilt((Entity) (Object) this, 1.0f) : null;
-        if (tilt == null) {
-            return input;
+        if (tilt != null) {
+            org.joml.Vector3f tilted = tilt.transform(new org.joml.Vector3f((float) input.x, (float) input.y, (float) input.z));
+            input = new Vec3(tilted.x, tilted.y, tilted.z);
         }
-        org.joml.Vector3f tilted = tilt.transform(new org.joml.Vector3f((float) input.x, (float) input.y, (float) input.z));
-        return new Vec3(tilted.x, tilted.y, tilted.z);
+        // Cap after the view tilt, so input and momentum are compared in the same local gravity plane.
+        Entity self = (Entity) (Object) this;
+        if (self instanceof net.minecraft.world.entity.LivingEntity living && !living.isFallFlying()
+                && net.memezforbeanz.gravityapi.api.Atmosphere.dryAirborne(self)) {
+            input = net.memezforbeanz.gravityapi.atmosphere.AtmospherePhysics.capInput(self.getDeltaMovement(), input,
+                    net.memezforbeanz.gravityapi.config.GravityServerConfig.vacuumAirControlCap());
+        }
+        return input;
     }
     
     @Inject(
